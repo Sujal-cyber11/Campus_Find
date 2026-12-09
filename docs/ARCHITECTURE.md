@@ -1,0 +1,238 @@
+# CampusFind Architecture & Security Design
+
+CampusFind is a lost-and-found web application for ADGIPS students built with Next.js (App Router, strict TypeScript), Tailwind CSS, Supabase (Postgres, Auth, Storage), `@google/genai`, Zod, and Vitest, deployed on Vercel.
+
+## 1. Folder Structure
+
+```text
+campus-find/
+├── docs/
+│   └── ARCHITECTURE.md
+├── src/
+│   ├── app/
+│   │   ├── (public)/              # /, /browse, /reports/[id], /login, /signup
+│   │   ├── (protected)/           # /reports/new, /dashboard, /notifications
+│   │   ├── (admin)/               # /admin, /admin/flags, /admin/users
+│   │   ├── api/                   # /api/uploads, /api/gemini/*, /api/health
+│   │   ├── layout.tsx
+│   │   └── globals.css
+│   ├── components/
+│   │   ├── ui/                    # Reusable accessible primitives
+│   │   ├── layout/                # Header, nav, empty/loading/error states
+│   │   ├── reports/               # Report card, search filters, report form
+│   │   ├── claims/                # Claim modal/form, handover display
+│   │   ├── notifications/         # Notification bell & list
+│   │   └── admin/                 # Moderation queue, audit & user tables
+│   └── lib/
+│       ├── supabase/              # server.ts, client.ts, middleware.ts, admin.ts (service-role)
+│       ├── auth/                  # session.ts, actions.ts, guards.ts
+│       ├── reports/               # queries.ts, actions.ts, validation.ts, locations.ts
+│       ├── claims/                # actions.ts, queries.ts, validation.ts
+│       ├── matching/              # engine.ts, scoring.ts, signals.ts
+│       ├── gemini/                # client.ts, prompts.ts, schemas.ts, describe.ts, improve.ts, compare.ts
+│       ├── notifications/         # service.ts, queries.ts
+│       ├── admin/                 # actions.ts, queries.ts, audit.ts
+│       ├── uploads/               # validate.ts, magic-bytes.ts, storage.ts
+│       └── rate-limit/            # limiter.ts, rules.ts
+├── supabase/
+│   └── migrations/                # 0001_init.sql .. 000N_*.sql
+└── tests/
+    ├── unit/                      # matching, validation, magic-bytes, gemini schemas
+    └── integration/               # auth guards, rate-limit, RLS smoke specs
+```
+
+## 2. Database Schema
+
+### Fixed Campus Locations (`location_code`)
+`main_gate`, `block_1_admin`, `block_2_cse`, `block_3_ece`, `block_4_it`, `block_5_mech`, `central_library`, `canteen`, `auditorium`, `computer_labs`, `parking_area`, `sports_ground`, `other` (requires `location_detail` <= 120 chars).
+
+### Sensitive Photo Categories
+`id_card`, `wallet_cards` store photos in the private bucket (`has_private_photo = true`, `public_photo_path = NULL`). Non-sensitive categories (`electronics`, `keys`, `books_notes`, `accessories`, `clothing`, `other`) store photos in the public bucket.
+
+| Table | Key Columns (Type, Constraints, Defaults) | Foreign Keys (`ON DELETE`) & Constraints | Indexes |
+|---|---|---|---|
+| `profiles` | `id uuid PK`, `display_name text NOT NULL CHECK (len 2..60)`, `role text NOT NULL DEFAULT 'user' CHECK (role IN ('user','admin'))`, `account_status text NOT NULL DEFAULT 'active' CHECK (account_status IN ('active','suspended'))`, `created_at timestamptz NOT NULL DEFAULT now()` | `id -> auth.users(id) ON DELETE CASCADE` | `idx_profiles_role` (`role`) |
+| `reports` | `id uuid PK DEFAULT gen_random_uuid()`, `user_id uuid NOT NULL`, `type text NOT NULL CHECK (type IN ('lost','found'))`, `category text NOT NULL CHECK (category IN (...8 categories...))`, `title text NOT NULL CHECK (len 3..100)`, `description text NOT NULL CHECK (len 10..1000)`, `location_code text NOT NULL CHECK (...)`, `location_detail text CHECK (len <= 120)`, `incident_date date NOT NULL`, `status text NOT NULL DEFAULT 'active' CHECK (status IN ('pending','active','matched','claim_pending','resolved','expired','rejected'))`, `public_photo_path text`, `has_private_photo boolean NOT NULL DEFAULT false`, `search_vec tsvector GENERATED ALWAYS AS (...) STORED`, `created_at timestamptz NOT NULL DEFAULT now()`, `updated_at timestamptz NOT NULL DEFAULT now()` | `user_id -> profiles(id) ON DELETE CASCADE`; `CHECK (location_code <> 'other' OR location_detail IS NOT NULL)` | `idx_reports_search_gin` (`GIN(search_vec)`), `idx_reports_browse` (`status, type, category, created_at DESC`), `idx_reports_user` (`user_id`) |
+| `report_private_details` | `report_id uuid PK`, `private_photo_path text`, `private_notes text CHECK (len <= 1000)`, `handover_note text CHECK (len <= 500)`, `created_at timestamptz NOT NULL DEFAULT now()` | `report_id -> reports(id) ON DELETE CASCADE` | PK index |
+| `claims` | `id uuid PK DEFAULT gen_random_uuid()`, `report_id uuid NOT NULL`, `claimant_id uuid NOT NULL`, `evidence_text text NOT NULL CHECK (len 15..1000)`, `status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','accepted','rejected','withdrawn'))`, `handover_note_snapshot text`, `reviewer_note text CHECK (len <= 300)`, `created_at timestamptz NOT NULL DEFAULT now()`, `reviewed_at timestamptz` | `report_id -> reports(id) ON DELETE CASCADE`, `claimant_id -> profiles(id) ON DELETE CASCADE`; `UNIQUE (report_id, claimant_id)` | `idx_claims_report` (`report_id, status`), `idx_claims_claimant` (`claimant_id`) |
+| `matches` | `id uuid PK DEFAULT gen_random_uuid()`, `lost_report_id uuid NOT NULL`, `found_report_id uuid NOT NULL`, `score integer NOT NULL CHECK (score BETWEEN 0 AND 100)`, `confidence text NOT NULL CHECK (confidence IN ('high','possible','low'))`, `signal_breakdown jsonb NOT NULL`, `used_gemini boolean NOT NULL DEFAULT false`, `created_at timestamptz NOT NULL DEFAULT now()` | `lost_report_id -> reports(id) ON DELETE CASCADE`, `found_report_id -> reports(id) ON DELETE CASCADE`; `UNIQUE (lost_report_id, found_report_id)`; `CHECK (lost_report_id <> found_report_id)` | `idx_matches_lost` (`lost_report_id, score DESC`), `idx_matches_found` (`found_report_id, score DESC`) |
+| `notifications` | `id uuid PK DEFAULT gen_random_uuid()`, `user_id uuid NOT NULL`, `kind text NOT NULL CHECK (kind IN ('match_found','claim_received','claim_accepted','claim_rejected','report_moderated'))`, `title text NOT NULL CHECK (len <= 120)`, `body text NOT NULL CHECK (len <= 300)`, `link_path text`, `is_read boolean NOT NULL DEFAULT false`, `created_at timestamptz NOT NULL DEFAULT now()` | `user_id -> profiles(id) ON DELETE CASCADE` | `idx_notifications_user` (`user_id, is_read, created_at DESC`) |
+| `flags` | `id uuid PK DEFAULT gen_random_uuid()`, `report_id uuid NOT NULL`, `reporter_id uuid NOT NULL`, `reason text NOT NULL CHECK (reason IN ('spam','inappropriate','personal_info','fake','other'))`, `details text CHECK (len <= 500)`, `status text NOT NULL DEFAULT 'open' CHECK (status IN ('open','dismissed','actioned'))`, `resolved_by uuid`, `created_at timestamptz NOT NULL DEFAULT now()` | `report_id -> reports(id) ON DELETE CASCADE`, `reporter_id -> profiles(id) ON DELETE CASCADE`, `resolved_by -> profiles(id) ON DELETE SET NULL`; `UNIQUE (report_id, reporter_id)` | `idx_flags_status` (`status, created_at DESC`) |
+| `rate_limits` | `key text PK`, `count integer NOT NULL CHECK (count >= 0)`, `window_start timestamptz NOT NULL` | None | `idx_rate_limits_window` (`window_start`) |
+| `audit_log` | `id uuid PK DEFAULT gen_random_uuid()`, `actor_id uuid`, `action text NOT NULL CHECK (len <= 80)`, `target_type text NOT NULL CHECK (len <= 40)`, `target_id uuid`, `metadata jsonb NOT NULL DEFAULT '{}'::jsonb`, `created_at timestamptz NOT NULL DEFAULT now()` | `actor_id -> profiles(id) ON DELETE SET NULL` | `idx_audit_created` (`created_at DESC`) |
+
+**Profile creation:** `AFTER INSERT ON auth.users` trigger `handle_new_user()` (`SECURITY DEFINER`, `SET search_path = public`) inserts `(id, coalesce(left(raw_user_meta_data->>'display_name', 60), 'Student'), 'user', 'active')`. Admin promotion occurs strictly via manual SQL in Supabase Dashboard (`UPDATE profiles SET role = 'admin' WHERE id = '...';`).
+
+## 3. RLS Policy Matrix
+
+All tables have `ALTER TABLE ... ENABLE ROW LEVEL SECURITY;` (deny by default). `is_admin()` is an inline SQL check `(SELECT role = 'admin' AND account_status = 'active' FROM profiles WHERE id = auth.uid())`.
+
+| Table | Role | SELECT | INSERT | UPDATE | DELETE |
+|---|---|---|---|---|---|
+| `profiles` | `anon` | Deny | Deny | Deny | Deny |
+| `profiles` | `owner` | `id = auth.uid()` | Trigger only | `id = auth.uid()` (display_name only) | Deny |
+| `profiles` | `other` | Deny | Deny | Deny | Deny |
+| `profiles` | `admin` | All | Trigger only | All | Deny |
+| `reports` | `anon` | Public cols on `status IN ('active','matched','claim_pending','resolved')` | Deny | Deny | Deny |
+| `reports` | `owner` | Own rows | `user_id = auth.uid()` & active account | `user_id = auth.uid()` (content fields only) | `user_id = auth.uid()` |
+| `reports` | `other` | Same as `anon` | Deny | Deny | Deny |
+| `reports` | `admin` | All | Deny | All (incl. moderation status) | All |
+| `report_private_details` | `anon` / `other` | Deny | Deny | Deny | Deny |
+| `report_private_details` | `owner` | Report `user_id = auth.uid()` | Report `user_id = auth.uid()` | Report `user_id = auth.uid()` | Cascade only |
+| `report_private_details` | `admin` | All | Deny | All | All |
+| `claims` | `anon` | Deny | Deny | Deny | Deny |
+| `claims` | `claimant` | `claimant_id = auth.uid()` | `claimant_id = auth.uid()` & not report owner & report `found` & active | `claimant_id = auth.uid()` (withdraw pending only) | Deny |
+| `claims` | `report_owner` | Claims on own report | Deny | Review (`pending -> accepted/rejected`) on own report | Deny |
+| `claims` | `other` | Deny | Deny | Deny | Deny |
+| `claims` | `admin` | All | Deny | All | All |
+| `matches` | `anon` / `other` | Deny | Deny | Deny | Deny |
+| `matches` | `owner` | Lost or found report owner | Server-only (`service_role`) | Deny | Cascade only |
+| `matches` | `admin` | All | Server-only | Deny | All |
+| `notifications` | `anon` / `other` | Deny | Deny | Deny | Deny |
+| `notifications` | `owner` | `user_id = auth.uid()` | Server-only (`service_role`) | `user_id = auth.uid()` (`is_read` only) | `user_id = auth.uid()` |
+| `notifications` | `admin` | Own / All | Server-only | Own | Own |
+| `flags` | `anon` / `other` | Deny | Deny | Deny | Deny |
+| `flags` | `reporter` | `reporter_id = auth.uid()` | `reporter_id = auth.uid()` & not own report | Deny | Deny |
+| `flags` | `admin` | All | Deny | All (`status`, `resolved_by`) | All |
+| `rate_limits` | `anon` / `auth` / `admin` | Deny | Deny (via `consume_rate_limit` RPC) | Deny (via RPC) | Deny (via RPC) |
+| `audit_log` | `anon` / `owner` / `other` | Deny | Server-only (`service_role`) | Deny | Deny |
+| `audit_log` | `admin` | All | Server-only (`service_role`) | Deny | Deny |
+
+**Protected Columns, Views & Functions:**
+- Column privileges + `BEFORE UPDATE` triggers prevent non-admins from modifying `profiles.role`, `profiles.account_status`, `reports.user_id`, `reports.status`, `claims.claimant_id`, or `claims.handover_note_snapshot`.
+- **Handover isolation:** When a claim transitions `pending -> accepted`, a `BEFORE UPDATE` trigger copies `report_private_details.handover_note` into `claims.handover_note_snapshot` (and marks the found report `resolved`). Accepted claimants read `handover_note_snapshot` on their own `claims` row without ever accessing `report_private_details`.
+- **Public listing exposure:** `REVOKE SELECT (user_id) ON reports FROM anon;` plus view `public_reports_v` created `WITH (security_invoker = true)` selecting only explicit public columns (`id, type, category, title, description, location_code, location_detail, incident_date, status, public_photo_path, has_private_photo, created_at`). Views and query helpers use `SECURITY INVOKER` so caller RLS always applies; only `handle_new_user()` and `consume_rate_limit()` use `SECURITY DEFINER` with `SET search_path = public`.
+
+## 4. Storage Design
+
+| Bucket | Public | Categories | Path Convention | Max Size & Allowed Types |
+|---|---|---|---|---|
+| `report-photos-public` | Yes | `electronics`, `keys`, `books_notes`, `accessories`, `clothing`, `other` | `<user_id>/<report_id>/<uuid>.<ext>` | 5 MB; `.jpg`, `.jpeg`, `.png`, `.webp` |
+| `report-photos-private` | No | `id_card`, `wallet_cards` | `<user_id>/<report_id>/<uuid>.<ext>` | 5 MB; `.jpg`, `.jpeg`, `.png`, `.webp` |
+
+- **Server-side upload validation (`src/lib/uploads/`):** Authenticated request (Origin-verified, rate-limited) submits `FormData` to `/api/uploads`. Server checks: auth session -> active account -> category -> file size `<= 5 MB` -> extension & MIME allowlist -> magic bytes (`FF D8 FF` JPEG, `89 50 4E 47 0D 0A 1A 0A` PNG, `RIFF....WEBP` WebP) -> generates `crypto.randomUUID()` filename -> uploads to target bucket via server client (`storage.objects` RLS limits writes or server writes to verified path). Client filenames are discarded.
+- **Signed URLs:** For `report-photos-private`, a server-only helper checks `auth.uid() === report.user_id || isAdmin`, then issues `createSignedUrl(path, 60)` (60-second TTL, `Cache-Control: no-store`). Public UI renders a generic category placeholder when `has_private_photo = true`.
+
+## 5. Auth & Session Architecture
+
+- **SSR Cookies (`@supabase/ssr`):** `createServerClient` in `src/lib/supabase/server.ts` reads/writes `HttpOnly`, `Secure`, `SameSite=Lax` auth cookies. Server Components and Server Actions always call `supabase.auth.getUser()` (never trusting `getSession()` alone).
+- **Middleware (`src/middleware.ts`):** Refreshes auth cookies on every request, sets security headers, enforces auth redirect to `/login` for `/reports/new`, `/dashboard`, `/notifications`, `/admin*`, and redirects non-admins away from `/admin*` (defense in depth alongside server-side guards).
+- **Route Protection Map:**
+  - Public: `/`, `/browse`, `/reports/[id]`, `/login`, `/signup`
+  - Authenticated (`requireActiveUser()`): `/reports/new`, `/reports/[id]/claim`, `/dashboard`, `/notifications`, `/api/uploads`, `/api/gemini/*`
+  - Admin (`requireAdmin()`): `/admin`, `/admin/flags`, `/admin/users` (checks `auth.getUser()`, queries `profiles`, enforces `role === 'admin' && account_status === 'active'`).
+- **Known Trade-off:** Email confirmation is disabled for the challenge to keep onboarding frictionless; mitigated by strict rate limiting on signup/mutations, `account_status = 'suspended'` enforcement, and admin moderation.
+
+## 6. Gemini Module Design
+
+All files in `src/lib/gemini/` start with `import 'server-only'`. Model name comes from `process.env.GEMINI_MODEL`.
+
+| File | Signature | Zod Schema (clamped & stripped) | Timeout / Limits / Fallback |
+|---|---|---|---|
+| `client.ts` | `getGeminiClient(): GoogleGenAI \| null` | N/A | Returns `null` if `GEMINI_API_KEY` or `GEMINI_MODEL` missing |
+| `describe.ts` | `describeItemPhoto(buf: Buffer, mime: string): Promise<PhotoDesc \| null>` | `{ titleSuggestion: <=100, description: <=400, categoryHint: enum }` | 4s `AbortSignal.timeout(4000)`, 0 retries; max 4 MB; fallback `null` (manual entry) |
+| `improve.ts` | `improveDescription(input: { category, title, description }): Promise<ImprovedDesc \| null>` | `{ improvedTitle: <=100, improvedDescription: <=600 }` | 4s timeout, 0 retries; input <= 1000 chars; fallback `null` (keeps original text) |
+| `compare.ts` | `compareReportsSemantic(source, candidates[]): Promise<Map<string, number>>` | `Array<{ candidateId: uuid, similarity: 0..1 }>` (<= 5 items) | 4s timeout, 0 retries; fallback empty map -> deterministic token similarity used |
+
+**Prompt-Injection Defences:** User text is wrapped in quoted XML delimiters (`<user_data>...</user_data>`) with system instructions declaring it untrusted data; `responseMimeType: 'application/json'` + strict Zod `.parse()` strips extra fields and clamps strings; Gemini output never triggers status, role, ownership, or claim-approval changes.
+
+## 7. Matching Engine Design
+
+Runs server-side (`src/lib/matching/engine.ts`) immediately after report creation (fire-and-await with 4s Gemini budget so report creation stays responsive):
+1. Query active opposite-type reports (`lost` <-> `found`) where `user_id <> source.user_id`.
+2. **Deterministic signals (0..1 each, weighted sum * 100):**
+   - **Category (35%):** `1.0` exact match; `0.5` related pair (`id_card`<->`wallet_cards`, `electronics`<->`accessories`); `0.0` otherwise.
+   - **Description similarity (30%):** Normalized token + title Jaccard similarity (`|A ∩ B| / |A ∪ B|`). For top 5 pre-scored candidates (`det_score >= 30`), Gemini semantic similarity (`0..1`) replaces/blends (`0.7 * gemini + 0.3 * jaccard`); if Gemini fails/times out, pure Jaccard is used.
+   - **Location (20%):** `1.0` same `location_code` (excluding `other`); `0.6` adjacent zone pairs (e.g., `block_2_cse`<->`computer_labs`, `main_gate`<->`parking_area`, `canteen`<->`auditorium`); `0.4` if both `other` with overlapping normalized tokens; `0.0` otherwise.
+   - **Date proximity (15%):** `max(0, 1 - abs(days_diff) / 14)`; `0.0` if `> 14` days apart.
+3. **Thresholds & Deduplication:** `>= 75` = `high`, `50..74` = `possible`, `35..49` = `low`; `< 35` discarded. Stored via `INSERT ... ON CONFLICT (lost_report_id, found_report_id) DO NOTHING`.
+4. **Notifications:** `high` and `possible` matches insert `notifications` (`match_found`) for both report owners without exposing private fields.
+
+## 8. Rate-Limit Design
+
+Postgres-backed via `rate_limits` and atomic `consume_rate_limit(p_key text, p_limit int, p_window_seconds int) RETURNS TABLE (allowed boolean, remaining int, reset_at timestamptz)` (`SECURITY DEFINER`, `SET search_path = public`).
+
+| Action | Key Scope | Limit / Window | On Exceeded / RPC Error |
+|---|---|---|---|
+| Signup / Login | `ip:<addr>` | 10 / 15 min | HTTP 429 + retry message / Fail-closed (503) |
+| Create Report | `user:<id>` & `ip:<addr>` | 5 / 1 hr | Typed error / Fail-closed |
+| Upload Photo | `user:<id>` & `ip:<addr>` | 10 / 1 hr | HTTP 429 / Fail-closed |
+| Gemini Describe / Improve | `user:<id>` | 15 / 1 hr | Typed error / Fail-closed (protects API spend) |
+| Submit Claim | `user:<id>` | 5 / 1 hr | Typed error / Fail-closed |
+| Review Claim / Flag | `user:<id>` | 20 / 1 hr (review), 10 / 1 hr (flag) | Typed error / Fail-closed |
+| Search / Browse API (if used) | `ip:<addr>` | 60 / 1 min | HTTP 429 / Fail-open for read-only browse |
+
+## 9. Threat Model (30 Audit Categories)
+
+| # | Category | Applicability | Concrete Mitigation & Module |
+|---|---|---|---|
+| 1 | Authentication Flows | Applicable | Server-side `supabase.auth.getUser()` via `@supabase/ssr`; `src/lib/auth/session.ts` |
+| 2 | Authorization & RBAC | Applicable | `requireActiveUser()` / `requireAdmin()` + RLS + SQL triggers; `src/lib/auth/guards.ts` |
+| 3 | IDOR / BOLA | Applicable | Session-derived `user_id`, RLS ownership checks on claims/private data; `supabase/migrations/` |
+| 4 | Session Expiry & Logout | Applicable | Short-lived JWTs refreshed in `src/middleware.ts`; server `signOut()` clears cookies |
+| 5 | Account Recovery / Abuse | Applicable | No custom recovery tokens; Supabase Auth + IP rate limits; `src/lib/rate-limit/` |
+| 6 | Hardcoded Secrets & Env Hygiene | Applicable | `.env*` gitignored, `.env.example` placeholders only, no hardcoded keys; `.gitignore` |
+| 7 | Client-Side Secret Leakage | Applicable | `import 'server-only'` on `admin.ts` & `src/lib/gemini/*`; no `NEXT_PUBLIC_` secrets |
+| 8 | Sensitive Data & PII Isolation | Applicable | `report_private_details`, private bucket, no user emails/contacts exposed; `src/lib/reports/` |
+| 9 | Data-in-Transit & Cookies | Applicable | HTTPS on Vercel, `HttpOnly`/`Secure`/`SameSite=Lax` cookies; `src/lib/supabase/server.ts` |
+| 10 | Server-Side Input Validation | Applicable | Strict Zod allowlists & length bounds on every action/route; `src/lib/*/validation.ts` |
+| 11 | SQL / Filter Injection | Applicable | Supabase parameterized queries & `tsvector`/`plainto_tsquery`; no raw SQL concat; `src/lib/reports/queries.ts` |
+| 12 | Cross-Site Scripting (XSS) | Applicable | React auto-escaping only; no `dangerouslySetInnerHTML`; `src/components/` |
+| 13 | CSRF / Origin Verification | Applicable | Server Actions + explicit `Origin`/`Host` check on Route Handlers; `src/app/api/*` |
+| 14 | Server-Side Request Forgery (SSRF) | Applicable | No user-supplied URLs fetched; uploads accept binary `FormData` only; `src/app/api/uploads/` |
+| 15 | Malicious Uploads & Path Traversal | Applicable | Size, MIME, ext, magic-byte validation + UUID filenames; `src/lib/uploads/magic-bytes.ts` |
+| 16 | Supply Chain (Deps & Lockfile) | Applicable | Fixed stack, verified packages, committed `package-lock.json`, `npm audit`; `package.json` |
+| 17 | AI Prompt Injection | Applicable | Quoted XML delimiters, JSON schema, Zod validation, no authority; `src/lib/gemini/` |
+| 18 | AI Spend / Denial-of-Wallet | Applicable | Per-user Postgres rate limits + 4s timeout + input caps; `src/lib/rate-limit/`, `src/lib/gemini/` |
+| 19 | Database RLS & Views | Applicable | Deny-by-default RLS on all 9 tables; `security_invoker = true` views; `supabase/migrations/` |
+| 20 | Storage Bucket & Signed URLs | Applicable | Private bucket for sensitive categories, 60s server-gated signed URLs; `src/lib/uploads/storage.ts` |
+| 21 | CORS Configuration | Applicable | Same-origin App Router; no wildcard CORS headers; `next.config.ts` |
+| 22 | Security Headers & CSP | Applicable | Restrictive CSP, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`; `next.config.ts` |
+| 23 | Rate Limiting & Anti-Abuse | Applicable | Atomic Postgres `consume_rate_limit` RPC on all mutations; `src/lib/rate-limit/` |
+| 24 | Error Handling & Info Disclosure | Applicable | Generic user-facing error strings; no stack/SQL leaks; `src/lib/*/actions.ts` |
+| 25 | Audit Logging | Applicable | Immutable `audit_log` for admin actions, role/status shifts, flags; `src/lib/admin/audit.ts` |
+| 26 | Price Manipulation | **N/A** | No pricing, cart, or commerce exists in CampusFind |
+| 27 | Negative Quantity | **N/A** | No quantities, balances, or inventory counts exist |
+| 28 | Fake Payment | **N/A** | No payments, billing, or payment webhooks exist |
+| 29 | Coupon Abuse | **N/A** | No promo codes, coupons, or loyalty points exist |
+| 30 | WebSocket Hijacking | **N/A** | No WebSockets or persistent socket servers (SSR + standard HTTP refresh) |
+
+## 10. Implementation Plan
+
+| Step | Scope | Target Files | Acceptance Criteria |
+|---|---|---|---|
+| 1 | Architecture doc | `docs/ARCHITECTURE.md` | Schema, RLS matrix, 30-category threat model, 11-step plan committed |
+| 2 | Init + UI foundation + homepage | `package.json`, `next.config.ts`, `src/app/layout.tsx`, `src/app/(public)/page.tsx`, `src/components/ui/*` | Next.js TS strict + Tailwind + CSP headers; accessible responsive homepage; `tsc`/`lint`/`build` pass |
+| 3 | Supabase schema + RLS + auth | `supabase/migrations/*`, `src/lib/supabase/*`, `src/lib/auth/*`, `src/middleware.ts`, `/login`, `/signup` | All 9 tables, triggers, RLS, cookie SSR auth working; protected columns locked |
+| 4 | Public listings / search / detail | `src/lib/reports/queries.ts`, `src/app/(public)/browse/page.tsx`, `src/app/(public)/reports/[id]/page.tsx` | Search/filter via `tsvector`; zero private fields or sensitive photos leaked to anon |
+| 5 | Reporting + uploads | `src/lib/uploads/*`, `src/lib/reports/actions.ts`, `src/app/(protected)/reports/new/page.tsx`, `/api/uploads` | Magic-byte validation, private vs public bucket routing, Postgres rate limit active |
+| 6 | Gemini integration | `src/lib/gemini/*`, `/api/gemini/*` | Photo describe & text improve work with Zod validation, 4s timeout, graceful fallback |
+| 7 | Matching engine | `src/lib/matching/*`, `src/lib/notifications/*` | Deterministic + top-5 Gemini matching runs on report create; deduped; notifies owners |
+| 8 | Claims + handover | `src/lib/claims/*`, `src/components/claims/*` | Claimant submits private evidence; owner accepts/rejects; handover revealed only on accept |
+| 9 | User + admin dashboards | `src/app/(protected)/dashboard/*`, `src/app/(admin)/admin/*`, `src/lib/admin/*` | User manages reports/claims/notifications; admin moderates flags/users with `audit_log` |
+| 10 | Tests + security audit | `tests/unit/*`, `tests/integration/*`, `vitest.config.ts` | Unit + integration tests pass; RLS, Origin, CSP, secret-leak checks verified |
+| 11 | README / SECURITY.md / final | `README.md`, `SECURITY.md`, `.env.example` | Setup docs, security disclosure, `tsc`/`lint`/`test`/`build` all pass cleanly |
+
+## 11. Feature Status Table
+
+| Feature | Status | Notes |
+|---|---|---|
+| Architecture & Threat Model | Planned | Current step (`docs/ARCHITECTURE.md`) |
+| Auth (Email+Password SSR) & Profiles | Planned | Step 3 |
+| Public Browse, Search & Report Detail | Planned | Step 4 |
+| Report Creation & Validated Photo Uploads | Planned | Step 5 |
+| Sensitive Category Private Bucket & Signed URLs | Planned | Step 5 |
+| Gemini Photo Description & Text Improvement | Planned | Step 6 (optional, non-blocking) |
+| Deterministic + Top-5 Gemini Matching Engine | Planned | Step 7 |
+| Claims, Private Evidence & Handover Reveal | Planned | Step 8 |
+| In-App Notifications & User Dashboard | Planned | Step 9 |
+| Admin Moderation, Flags & Audit Log | Planned | Step 9 |
+| Postgres Rate Limiting (`consume_rate_limit`) | Planned | Step 3 / 5 |
+| Native Mobile Apps, Chat, Maps, Payments, Reputation, Chatbots, Microservices | Out of scope | Excluded per `AGENTS.md` |
+
+## 12. Risks & Open Questions
+
+1. **Campus email restriction:** Should signup accept any valid email or restrict to ADGIPS college domain(s)? *Recommended default:* Accept any valid email for hackathon/testing ease, with rate limiting and moderation.
+2. **EXIF metadata stripping:** Serverless Vercel functions cannot rely on heavy native binaries like `sharp` without bundle impact. *Recommended default:* Reject oversized/invalid images via magic bytes, and optionally re-encode or strip EXIF segments in pure TS (JPEG APP1 marker stripping) if needed.
+3. **Report expiration:** How long should `active` reports stay open before marking `expired`? *Recommended default:* 60 days, enforced either via scheduled Supabase cron or filter/lazy expiry query.
+4. **Rate-limit row cleanup:** `rate_limits` rows accumulate over time. *Recommended default:* Opportunistically purge expired rows (`window_start < now() - interval '1 day'`) inside `consume_rate_limit` or a periodic SQL job.
