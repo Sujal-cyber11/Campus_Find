@@ -1,6 +1,6 @@
 import "server-only";
 import { connection } from "next/server";
-import { getCurrentUser } from "@/lib/auth/session";
+import { getCurrentUser, requireActiveUser } from "@/lib/auth/session";
 import { parseReportId } from "@/lib/reports/validation";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
@@ -189,4 +189,81 @@ export async function getReportViewerContext(
     hasAcceptedClaim: false,
     hasFlagged: Boolean(flagRow),
   };
+}
+
+export interface DashboardClaimItem {
+  id: string;
+  reportId: string;
+  reportTitle: string;
+  status: ClaimStatus;
+  createdAt: string;
+}
+
+/**
+ * Fetch claims submitted by the active user using their cookie-based server client
+ * (RLS: claims_select_claimant) and resolve report titles from public_reports_v.
+ */
+export async function getUserDashboardClaims(): Promise<{
+  items: DashboardClaimItem[];
+  error: string | null;
+}> {
+  const user = await requireActiveUser();
+  await connection();
+
+  let supabase;
+  try {
+    supabase = await createSupabaseServerClient();
+  } catch {
+    return {
+      items: [],
+      error: "Unable to load your claims right now.",
+    };
+  }
+
+  const { data: claimRows, error: claimError } = await supabase
+    .from("claims")
+    .select("id, report_id, status, created_at")
+    .eq("claimant_id", user.id)
+    .order("created_at", { ascending: false })
+    .limit(50);
+
+  if (claimError || !claimRows) {
+    return {
+      items: [],
+      error: "Unable to load your claims right now.",
+    };
+  }
+
+  if (claimRows.length === 0) {
+    return { items: [], error: null };
+  }
+
+  const reportIds = Array.from(
+    new Set(claimRows.map((row) => String(row.report_id))),
+  );
+
+  const { data: publicReports } = await supabase
+    .from("public_reports_v")
+    .select("id, title")
+    .in("id", reportIds);
+
+  const titleById = new Map<string, string>();
+  if (Array.isArray(publicReports)) {
+    for (const report of publicReports) {
+      titleById.set(String(report.id), String(report.title));
+    }
+  }
+
+  const items: DashboardClaimItem[] = claimRows.map((row) => {
+    const reportId = String(row.report_id);
+    return {
+      id: String(row.id),
+      reportId,
+      reportTitle: titleById.get(reportId) ?? "Found item report",
+      status: normalizeClaimStatus(row.status),
+      createdAt: String(row.created_at),
+    };
+  });
+
+  return { items, error: null };
 }

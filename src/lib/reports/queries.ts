@@ -1,6 +1,6 @@
 import "server-only";
 import { connection } from "next/server";
-import { getCurrentUser } from "@/lib/auth/session";
+import { getCurrentUser, requireActiveUser } from "@/lib/auth/session";
 import {
   getCategoryLabel,
   getLocationLabel,
@@ -480,4 +480,62 @@ export async function getOwnerReportMatches(
   }
 
   return results;
+}
+
+export interface DashboardReportItem {
+  id: string;
+  title: string;
+  type: ReportType;
+  status: ReportStatus;
+  createdAt: string;
+}
+
+/**
+ * Fetch reports created by the active user using their cookie-based server client (RLS: reports_select_own).
+ */
+export async function getUserDashboardReports(): Promise<{
+  items: DashboardReportItem[];
+  error: string | null;
+}> {
+  const user = await requireActiveUser();
+  await connection();
+
+  let supabase;
+  try {
+    supabase = await createSupabaseServerClient();
+  } catch {
+    return {
+      items: [],
+      error: "Unable to load your reports right now.",
+    };
+  }
+
+  const { data, error } = await supabase
+    .from("reports")
+    .select("id, title, type, status, created_at")
+    .eq("user_id", user.id)
+    .order("created_at", { ascending: false })
+    .limit(50);
+
+  if (error || !data) {
+    return {
+      items: [],
+      error: "Unable to load your reports right now.",
+    };
+  }
+
+  const validStatusSet = new Set<string>(REPORT_STATUSES);
+
+  const items: DashboardReportItem[] = data.map((row) => ({
+    id: String(row.id),
+    title: String(row.title),
+    type: row.type === "lost" ? "lost" : "found",
+    status:
+      typeof row.status === "string" && validStatusSet.has(row.status)
+        ? (row.status as ReportStatus)
+        : "active",
+    createdAt: String(row.created_at),
+  }));
+
+  return { items, error: null };
 }
