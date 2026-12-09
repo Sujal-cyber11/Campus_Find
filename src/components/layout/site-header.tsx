@@ -1,6 +1,7 @@
 import Link from "next/link";
-import { MobileNav, type NavItem } from "@/components/layout/mobile-nav";
-import { Button } from "@/components/ui/button";
+import { Suspense } from "react";
+import { HeaderAuth, HeaderAuthFallback } from "@/components/layout/header-auth";
+import type { NavItem } from "@/components/layout/mobile-nav";
 import { Container } from "@/components/ui/container";
 import { LogoIcon } from "@/components/ui/icons";
 
@@ -38,16 +39,9 @@ export function SiteHeader() {
           ))}
         </nav>
 
-        <div className="hidden items-center gap-2 md:flex">
-          <Button href="/login" variant="secondary" size="sm">
-            Login
-          </Button>
-          <Button href="/signup" variant="primary" size="sm">
-            Sign up
-          </Button>
-        </div>
-
-        <MobileNav items={NAV_ITEMS} />
+        <Suspense fallback={<HeaderAuthFallback navItems={NAV_ITEMS} />}>
+          <HeaderAuth navItems={NAV_ITEMS} />
+        </Suspense>
       </Container>
     </header>
   );

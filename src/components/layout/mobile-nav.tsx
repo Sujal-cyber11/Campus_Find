@@ -5,17 +5,23 @@ import { usePathname } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { CloseIcon, MenuIcon } from "@/components/ui/icons";
+import { logoutAction } from "@/lib/auth/actions";
 
 export interface NavItem {
   label: string;
   href: string;
 }
 
-interface MobileNavProps {
-  items: ReadonlyArray<NavItem>;
+export interface HeaderUserSummary {
+  displayName: string;
 }
 
-export function MobileNav({ items }: MobileNavProps) {
+interface MobileNavProps {
+  items: ReadonlyArray<NavItem>;
+  user: HeaderUserSummary | null;
+}
+
+export function MobileNav({ items, user }: MobileNavProps) {
   const pathname = usePathname();
   const [openPath, setOpenPath] = useState<string | null>(null);
   const isOpen = openPath === pathname;
@@ -71,26 +77,51 @@ export function MobileNav({ items }: MobileNavProps) {
               </Link>
             ))}
           </nav>
-          <div className="mt-3 grid grid-cols-2 gap-2 border-t border-border-subtle pt-3">
-            <Button
-              href="/login"
-              variant="secondary"
-              size="sm"
-              className="w-full"
-              onClick={() => setOpenPath(null)}
-            >
-              Login
-            </Button>
-            <Button
-              href="/signup"
-              variant="primary"
-              size="sm"
-              className="w-full"
-              onClick={() => setOpenPath(null)}
-            >
-              Sign up
-            </Button>
-          </div>
+
+          {user ? (
+            <div className="mt-3 space-y-2 border-t border-border-subtle pt-3">
+              <p className="px-1 text-xs font-medium text-muted">
+                Signed in as <span className="font-semibold text-ink">{user.displayName}</span>
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                <Button
+                  href="/dashboard"
+                  variant="secondary"
+                  size="sm"
+                  className="w-full"
+                  onClick={() => setOpenPath(null)}
+                >
+                  Dashboard
+                </Button>
+                <form action={logoutAction} className="w-full">
+                  <Button type="submit" variant="primary" size="sm" className="w-full">
+                    Logout
+                  </Button>
+                </form>
+              </div>
+            </div>
+          ) : (
+            <div className="mt-3 grid grid-cols-2 gap-2 border-t border-border-subtle pt-3">
+              <Button
+                href="/login"
+                variant="secondary"
+                size="sm"
+                className="w-full"
+                onClick={() => setOpenPath(null)}
+              >
+                Login
+              </Button>
+              <Button
+                href="/signup"
+                variant="primary"
+                size="sm"
+                className="w-full"
+                onClick={() => setOpenPath(null)}
+              >
+                Sign up
+              </Button>
+            </div>
+          )}
         </div>
       )}
     </div>
