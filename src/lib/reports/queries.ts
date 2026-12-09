@@ -1,5 +1,6 @@
 import "server-only";
 import { connection } from "next/server";
+import { getCurrentUser } from "@/lib/auth/session";
 import {
   REPORT_STATUSES,
   type HandoverMethod,
@@ -10,6 +11,7 @@ import {
 } from "@/lib/reports/constants";
 import { parseReportId, type BrowseParams } from "@/lib/reports/validation";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { createPrivatePhotoSignedUrl } from "@/lib/uploads/storage";
 
 export const BROWSE_PAGE_SIZE = 12;
 const PUBLIC_PHOTO_BUCKET = "report-photos-public";
@@ -259,4 +261,78 @@ export async function getRecentReports(
   );
 
   return { items, error: null };
+}
+
+export interface OwnerPrivateReportDetails {
+  privateNotes: string | null;
+  handoverNote: string | null;
+  privatePhotoUrl: string | null;
+}
+
+/**
+ * Fetch private report details only after verifying server-side that the signed-in user
+ * owns the report. Returns null for anonymous visitors, non-owners, or missing reports.
+ */
+export async function getOwnerPrivateDetails(
+  reportId: string,
+): Promise<OwnerPrivateReportDetails | null> {
+  const validId = parseReportId(reportId);
+  if (!validId) {
+    return null;
+  }
+
+  const currentUser = await getCurrentUser();
+  if (!currentUser) {
+    return null;
+  }
+
+  await connection();
+
+  let supabase;
+  try {
+    supabase = await createSupabaseServerClient();
+  } catch {
+    return null;
+  }
+
+  const { data: ownershipRow, error: ownershipError } = await supabase
+    .from("reports")
+    .select("id, user_id, has_private_photo")
+    .eq("id", validId)
+    .maybeSingle();
+
+  if (ownershipError || !ownershipRow || ownershipRow.user_id !== currentUser.id) {
+    return null;
+  }
+
+  const { data: privateRow, error: privateError } = await supabase
+    .from("report_private_details")
+    .select("private_notes, handover_note, private_photo_path")
+    .eq("report_id", validId)
+    .maybeSingle();
+
+  if (privateError) {
+    return {
+      privateNotes: null,
+      handoverNote: null,
+      privatePhotoUrl: null,
+    };
+  }
+
+  let privatePhotoUrl: string | null = null;
+  if (ownershipRow.has_private_photo && privateRow?.private_photo_path) {
+    privatePhotoUrl = await createPrivatePhotoSignedUrl(validId);
+  }
+
+  return {
+    privateNotes:
+      typeof privateRow?.private_notes === "string" && privateRow.private_notes.length > 0
+        ? privateRow.private_notes
+        : null,
+    handoverNote:
+      typeof privateRow?.handover_note === "string" && privateRow.handover_note.length > 0
+        ? privateRow.handover_note
+        : null,
+    privatePhotoUrl,
+  };
 }

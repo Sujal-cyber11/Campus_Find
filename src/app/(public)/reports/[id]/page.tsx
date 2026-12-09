@@ -22,11 +22,12 @@ import {
   getLocationLabel,
   getStatusLabel,
 } from "@/lib/reports/constants";
-import { getPublicReport } from "@/lib/reports/queries";
+import { getOwnerPrivateDetails, getPublicReport } from "@/lib/reports/queries";
 import { formatDateLabel } from "@/lib/utils";
 
 interface ReportDetailPageProps {
   params: Promise<{ id: string }>;
+  searchParams: Promise<{ created?: string | string[] }>;
 }
 
 function truncateMetaText(input: string, maxLength = 160): string {
@@ -63,8 +64,17 @@ function ReportDetailSkeleton() {
   );
 }
 
-async function ReportDetailContent({ params }: ReportDetailPageProps) {
+async function ReportDetailContent({
+  params,
+  searchParams,
+}: ReportDetailPageProps) {
   const { id } = await params;
+  const resolvedSearchParams = await searchParams;
+  const createdParam = Array.isArray(resolvedSearchParams.created)
+    ? resolvedSearchParams.created[0]
+    : resolvedSearchParams.created;
+  const justCreated = createdParam === "1";
+
   const result = await getPublicReport(id);
 
   if (result.status === "invalid" || result.status === "not_found") {
@@ -85,6 +95,7 @@ async function ReportDetailContent({ params }: ReportDetailPageProps) {
   }
 
   const { report } = result;
+  const ownerPrivateDetails = await getOwnerPrivateDetails(report.id);
   const typeLabel = report.type === "lost" ? "Lost" : "Found";
   const categoryLabel = getCategoryLabel(report.category);
   const locationBase = getLocationLabel(report.locationCode);
@@ -102,6 +113,13 @@ async function ReportDetailContent({ params }: ReportDetailPageProps) {
           &larr; Back to {typeLabel} items
         </Link>
       </nav>
+
+      {justCreated && (
+        <Alert variant="success" title="Your report is live">
+          Potential matches and updates will appear on your dashboard as they
+          become available.
+        </Alert>
+      )}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-5">
         <Card className="overflow-hidden lg:col-span-3">
@@ -212,16 +230,80 @@ async function ReportDetailContent({ params }: ReportDetailPageProps) {
           )}
         </div>
       </div>
+
+      {ownerPrivateDetails && (
+        <Card className="space-y-4 border-navy/20 bg-surface p-6">
+          <div className="flex items-center gap-2 border-b border-border pb-3">
+            <ShieldCheckIcon className="h-5 w-5 text-navy" />
+            <h2 className="text-base font-bold text-navy">
+              Private details (only you can see this)
+            </h2>
+          </div>
+
+          {ownerPrivateDetails.privatePhotoUrl && (
+            <div className="space-y-2">
+              <p className="text-xs font-medium text-muted">
+                Private item photo (temporary 60-second signed link)
+              </p>
+              <div className="overflow-hidden rounded-xl border border-border bg-subtle p-2">
+                {/* Plain <img> is intentional: short-lived private signed URLs must not pass through Next's image optimization proxy or cache. */}
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={ownerPrivateDetails.privatePhotoUrl}
+                  alt={`Private photo for ${report.title}`}
+                  width={800}
+                  height={500}
+                  className="max-h-96 w-auto rounded-lg object-contain"
+                />
+              </div>
+            </div>
+          )}
+
+          {ownerPrivateDetails.privateNotes && (
+            <div className="space-y-1">
+              <h3 className="text-xs font-medium text-muted">
+                Private verification details
+              </h3>
+              <p className="whitespace-pre-line text-sm leading-relaxed text-ink">
+                {ownerPrivateDetails.privateNotes}
+              </p>
+            </div>
+          )}
+
+          {ownerPrivateDetails.handoverNote && (
+            <div className="space-y-1">
+              <h3 className="text-xs font-medium text-muted">
+                Handover instructions
+              </h3>
+              <p className="whitespace-pre-line text-sm leading-relaxed text-ink">
+                {ownerPrivateDetails.handoverNote}
+              </p>
+            </div>
+          )}
+
+          {!ownerPrivateDetails.privatePhotoUrl &&
+            !ownerPrivateDetails.privateNotes &&
+            !ownerPrivateDetails.handoverNote && (
+              <p className="text-sm text-muted">
+                You did not add any private notes or a private photo to this
+                report.
+              </p>
+            )}
+        </Card>
+      )}
     </div>
   );
 }
 
-export default function ReportDetailPage({ params }: ReportDetailPageProps) {
+export default function ReportDetailPage({
+  params,
+  searchParams,
+}: ReportDetailPageProps) {
   return (
     <section className="py-8 sm:py-12">
       <Container>
         <Suspense fallback={<ReportDetailSkeleton />}>
-          <ReportDetailContent params={params} />
+          <ReportDetailContent params={params} searchParams={searchParams} />
         </Suspense>
       </Container>
     </section>
