@@ -14,6 +14,7 @@ export interface NavItem {
 
 export interface HeaderUserSummary {
   displayName: string;
+  unreadCount: number;
 }
 
 interface MobileNavProps {
@@ -83,6 +84,18 @@ export function MobileNav({ items, user }: MobileNavProps) {
               <p className="px-1 text-xs font-medium text-muted">
                 Signed in as <span className="font-semibold text-ink">{user.displayName}</span>
               </p>
+              <Link
+                href="/notifications"
+                onClick={() => setOpenPath(null)}
+                className="flex min-h-11 items-center justify-between rounded-xl border border-border bg-surface px-3 text-sm font-semibold text-ink transition-colors hover:bg-subtle"
+              >
+                <span>Notifications</span>
+                {user.unreadCount > 0 && (
+                  <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-navy px-1.5 py-0.5 text-xs font-bold text-inverse">
+                    {user.unreadCount}
+                  </span>
+                )}
+              </Link>
               <div className="grid grid-cols-2 gap-2">
                 <Button
                   href="/dashboard"

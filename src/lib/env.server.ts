@@ -10,6 +10,7 @@ const serverEnvSchema = z.object({
   SUPABASE_SECRET_KEY: z.string().trim().min(1),
   GEMINI_API_KEY: optionalNonEmpty,
   GEMINI_MODEL: optionalNonEmpty,
+  GEMINI_FALLBACK_MODEL: optionalNonEmpty,
 });
 
 export type ServerEnv = z.infer<typeof serverEnvSchema>;
@@ -22,6 +23,7 @@ export function parseServerEnv(source: Record<string, string | undefined>): Serv
     SUPABASE_SECRET_KEY: source.SUPABASE_SECRET_KEY,
     GEMINI_API_KEY: source.GEMINI_API_KEY,
     GEMINI_MODEL: source.GEMINI_MODEL,
+    GEMINI_FALLBACK_MODEL: source.GEMINI_FALLBACK_MODEL,
   });
 
   if (!result.success) {

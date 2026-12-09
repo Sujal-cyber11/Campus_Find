@@ -8,7 +8,7 @@ const REQUIRED_VARS = [
   "SUPABASE_SECRET_KEY",
 ];
 
-const OPTIONAL_VARS = ["GEMINI_API_KEY", "GEMINI_MODEL"];
+const OPTIONAL_VARS = ["GEMINI_API_KEY", "GEMINI_MODEL", "GEMINI_FALLBACK_MODEL"];
 
 function readLocalEnvKeys() {
   const keys = new Set();

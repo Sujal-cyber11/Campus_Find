@@ -22,7 +22,11 @@ import {
   getLocationLabel,
   getStatusLabel,
 } from "@/lib/reports/constants";
-import { getOwnerPrivateDetails, getPublicReport } from "@/lib/reports/queries";
+import {
+  getOwnerPrivateDetails,
+  getOwnerReportMatches,
+  getPublicReport,
+} from "@/lib/reports/queries";
 import { formatDateLabel } from "@/lib/utils";
 
 interface ReportDetailPageProps {
@@ -95,7 +99,10 @@ async function ReportDetailContent({
   }
 
   const { report } = result;
-  const ownerPrivateDetails = await getOwnerPrivateDetails(report.id);
+  const [ownerPrivateDetails, ownerMatches] = await Promise.all([
+    getOwnerPrivateDetails(report.id),
+    getOwnerReportMatches(report.id, report.type),
+  ]);
   const typeLabel = report.type === "lost" ? "Lost" : "Found";
   const categoryLabel = getCategoryLabel(report.category);
   const locationBase = getLocationLabel(report.locationCode);
@@ -289,6 +296,65 @@ async function ReportDetailContent({
                 report.
               </p>
             )}
+        </Card>
+      )}
+
+      {ownerMatches !== null && (
+        <Card className="space-y-4 border-border bg-surface p-6">
+          <div className="border-b border-border pb-3">
+            <h2 className="text-base font-bold text-navy">Potential matches</h2>
+            <p className="mt-1 text-xs text-muted">
+              A match is only a suggestion. It does not prove ownership.
+            </p>
+          </div>
+
+          {ownerMatches.length === 0 ? (
+            <p className="text-sm text-muted">
+              No strong matches found yet. New matching reports will trigger a
+              notification.
+            </p>
+          ) : (
+            <ul className="divide-y divide-border-subtle">
+              {ownerMatches.map((match) => (
+                <li
+                  key={match.id}
+                  className="flex flex-col gap-2 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge
+                        variant={match.confidence === "high" ? "active" : "matched"}
+                      >
+                        {match.confidence === "high"
+                          ? "High match"
+                          : "Possible match"}
+                      </Badge>
+                      <span className="text-xs text-muted">
+                        {match.categoryLabel}
+                      </span>
+                    </div>
+                    <Link
+                      href={`/reports/${match.counterpartId}`}
+                      className="block truncate text-sm font-semibold text-navy hover:underline"
+                    >
+                      {match.title}
+                    </Link>
+                    <p className="text-xs text-muted">
+                      {match.locationText} &bull; {formatDateLabel(match.incidentDate)}
+                    </p>
+                  </div>
+                  <Button
+                    href={`/reports/${match.counterpartId}`}
+                    variant="secondary"
+                    size="sm"
+                    className="shrink-0"
+                  >
+                    View report
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
         </Card>
       )}
     </div>

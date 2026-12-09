@@ -15,6 +15,7 @@ import {
 } from "@/lib/reports/actions";
 import {
   CATEGORIES,
+  getCategoryLabel,
   HANDOVER_METHODS,
   isSensitiveCategory,
   LOCATIONS,
@@ -40,6 +41,13 @@ const FIELD_FOCUS_ORDER: Array<{ field: ReportFormField; elementId: string }> = 
   { field: "handover_note", elementId: "report-handover-note" },
   { field: "private_notes", elementId: "report-private-notes" },
 ];
+
+interface AiSuggestion {
+  source: "photo" | "improve";
+  title: string;
+  description: string;
+  categoryHint?: ReportCategory;
+}
 
 const INITIAL_STATE: CreateReportFormState = {};
 
@@ -84,11 +92,17 @@ export function ReportFormShell({
   const [handoverNote, setHandoverNote] = useState<string>("");
   const [handoverMethod, setHandoverMethod] = useState<HandoverMethod | "">("");
 
+  const [selectedPhotoFile, setSelectedPhotoFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewName, setPreviewName] = useState<string>("");
   const [clientPhotoError, setClientPhotoError] = useState<string | undefined>(
     undefined,
   );
+
+  const [aiSuggestion, setAiSuggestion] = useState<AiSuggestion | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [isSuggestingPhoto, setIsSuggestingPhoto] = useState(false);
+  const [isImprovingText, setIsImprovingText] = useState(false);
 
   useEffect(() => {
     return () => {
@@ -133,7 +147,9 @@ export function ReportFormShell({
 
   function handlePhotoChange(event: React.ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
+    setAiError(null);
     if (!file) {
+      setSelectedPhotoFile(null);
       setPreviewUrl(null);
       setPreviewName("");
       setClientPhotoError(undefined);
@@ -141,6 +157,7 @@ export function ReportFormShell({
     }
 
     if (!ALLOWED_MIME_UX.has(file.type)) {
+      setSelectedPhotoFile(null);
       setPreviewUrl(null);
       setPreviewName("");
       setClientPhotoError("Only JPEG, PNG, and WebP images are supported.");
@@ -148,6 +165,7 @@ export function ReportFormShell({
     }
 
     if (file.size > MAX_PHOTO_BYTES_UX) {
+      setSelectedPhotoFile(null);
       setPreviewUrl(null);
       setPreviewName("");
       setClientPhotoError("Photo must be 4 MB or smaller.");
@@ -155,8 +173,143 @@ export function ReportFormShell({
     }
 
     setClientPhotoError(undefined);
+    setSelectedPhotoFile(file);
     setPreviewName(file.name);
     setPreviewUrl(URL.createObjectURL(file));
+  }
+
+  async function handleSuggestFromPhoto() {
+    if (sensitiveSelected) {
+      return;
+    }
+    if (!category) {
+      setAiError("Please select a category above before using Suggest from photo.");
+      return;
+    }
+    if (!selectedPhotoFile) {
+      setAiError("Please choose a valid JPEG, PNG, or WebP photo first.");
+      return;
+    }
+
+    setAiError(null);
+    setIsSuggestingPhoto(true);
+    try {
+      const payload = new FormData();
+      payload.set("category", category);
+      payload.set("photo", selectedPhotoFile);
+
+      const response = await fetch("/api/gemini/describe", {
+        method: "POST",
+        body: payload,
+      });
+
+      const body = (await response.json()) as {
+        ok?: boolean;
+        message?: string;
+        data?: {
+          titleSuggestion?: string;
+          description?: string;
+          categoryHint?: ReportCategory;
+        };
+      };
+
+      if (!response.ok || !body.ok || !body.data) {
+        setAiError(
+          body.message ??
+            "AI suggestions are unavailable right now. You can continue manually.",
+        );
+        return;
+      }
+
+      if (body.data.titleSuggestion && body.data.description) {
+        setAiSuggestion({
+          source: "photo",
+          title: body.data.titleSuggestion,
+          description: body.data.description,
+          categoryHint: body.data.categoryHint,
+        });
+      }
+    } catch {
+      setAiError(
+        "AI suggestions are unavailable right now. You can continue manually.",
+      );
+    } finally {
+      setIsSuggestingPhoto(false);
+    }
+  }
+
+  async function handleImproveDescription() {
+    if (!category) {
+      setAiError("Please select a category above before improving your text.");
+      return;
+    }
+    if (title.trim().length < 3 || description.trim().length < 10) {
+      setAiError(
+        "Enter at least 3 characters for the title and 10 characters for the description first.",
+      );
+      return;
+    }
+
+    setAiError(null);
+    setIsImprovingText(true);
+    try {
+      const response = await fetch("/api/gemini/improve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          category,
+          title,
+          description,
+        }),
+      });
+
+      const body = (await response.json()) as {
+        ok?: boolean;
+        message?: string;
+        data?: {
+          improvedTitle?: string;
+          improvedDescription?: string;
+        };
+      };
+
+      if (!response.ok || !body.ok || !body.data) {
+        setAiError(
+          body.message ??
+            "AI suggestions are unavailable right now. You can continue manually.",
+        );
+        return;
+      }
+
+      if (body.data.improvedTitle && body.data.improvedDescription) {
+        setAiSuggestion({
+          source: "improve",
+          title: body.data.improvedTitle,
+          description: body.data.improvedDescription,
+        });
+      }
+    } catch {
+      setAiError(
+        "AI suggestions are unavailable right now. You can continue manually.",
+      );
+    } finally {
+      setIsImprovingText(false);
+    }
+  }
+
+  function handleApplySuggestion() {
+    if (!aiSuggestion) {
+      return;
+    }
+    setTitle(aiSuggestion.title);
+    setDescription(aiSuggestion.description);
+    if (
+      aiSuggestion.categoryHint &&
+      !isSensitiveCategory(aiSuggestion.categoryHint)
+    ) {
+      setCategory(aiSuggestion.categoryHint);
+    }
+    setAiSuggestion(null);
+    setAiError(null);
   }
 
   return (
@@ -181,7 +334,18 @@ export function ReportFormShell({
             id="report-category"
             name="category"
             value={category}
-            onChange={(e) => setCategory(e.target.value)}
+            onChange={(e) => {
+              const nextCat = e.target.value;
+              setCategory(nextCat);
+              setAiError(null);
+              if (
+                nextCat !== "" &&
+                isSensitiveCategory(nextCat as ReportCategory) &&
+                aiSuggestion?.source === "photo"
+              ) {
+                setAiSuggestion(null);
+              }
+            }}
             required
             aria-invalid={categoryError ? true : undefined}
             aria-describedby={buildDescribedBy(
@@ -385,6 +549,96 @@ export function ReportFormShell({
             </div>
           )}
         </Field>
+
+        <div className="space-y-3 rounded-xl border border-border-subtle bg-subtle/50 p-4">
+          <div className="flex flex-wrap items-center gap-2">
+            {!sensitiveSelected && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                loading={isSuggestingPhoto}
+                disabled={
+                  !selectedPhotoFile || isSuggestingPhoto || isImprovingText || isPending
+                }
+                onClick={handleSuggestFromPhoto}
+              >
+                {isSuggestingPhoto ? "Analyzing photo..." : "Suggest from photo"}
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              loading={isImprovingText}
+              disabled={
+                title.trim().length < 3 ||
+                description.trim().length < 10 ||
+                isSuggestingPhoto ||
+                isImprovingText ||
+                isPending
+              }
+              onClick={handleImproveDescription}
+            >
+              {isImprovingText ? "Improving text..." : "Improve my description"}
+            </Button>
+          </div>
+          <p className="text-xs text-muted">
+            Optional writing help powered by AI. Suggestions never overwrite your fields until you click Apply.
+          </p>
+
+          {aiError && (
+            <Alert variant="warning" title="AI assistant notice">
+              {aiError}
+            </Alert>
+          )}
+
+          {aiSuggestion && (
+            <Card className="space-y-3 border-navy/25 bg-surface p-4">
+              <p className="text-xs font-bold uppercase tracking-wide text-navy">
+                AI suggestion: review before using
+              </p>
+              <div className="space-y-2 text-sm">
+                {aiSuggestion.categoryHint && (
+                  <p>
+                    <span className="font-semibold text-muted">Suggested category: </span>
+                    <span className="font-medium text-ink">
+                      {getCategoryLabel(aiSuggestion.categoryHint)}
+                    </span>
+                  </p>
+                )}
+                <p>
+                  <span className="font-semibold text-muted">Suggested title: </span>
+                  <span className="font-medium text-ink">{aiSuggestion.title}</span>
+                </p>
+                <div>
+                  <p className="font-semibold text-muted">Suggested description:</p>
+                  <p className="mt-0.5 whitespace-pre-line text-ink">
+                    {aiSuggestion.description}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  onClick={handleApplySuggestion}
+                >
+                  Apply
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setAiSuggestion(null)}
+                >
+                  Dismiss
+                </Button>
+              </div>
+            </Card>
+          )}
+        </div>
 
         <Field
           label={

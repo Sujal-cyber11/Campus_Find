@@ -3,6 +3,10 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { requireActiveUser } from "@/lib/auth/session";
+import {
+  MATCHING_TOTAL_BUDGET_MS,
+  runMatchingForReport,
+} from "@/lib/matching/engine";
 import { consumeRateLimit, extractClientIp } from "@/lib/rate-limit/limiter";
 import { isSensitiveCategory } from "@/lib/reports/constants";
 import { createReportSchema } from "@/lib/reports/validation";
@@ -250,6 +254,23 @@ export async function createReportAction(
       return {
         error: "Could not save private report details. Please try again.",
       };
+    }
+  }
+
+  // Run matching within overall budget; never fail or block report creation beyond budget.
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      runMatchingForReport(reportId),
+      new Promise<void>((resolve) => {
+        timeoutId = setTimeout(resolve, MATCHING_TOTAL_BUDGET_MS);
+      }),
+    ]);
+  } catch {
+    // Non-blocking: report creation succeeds even if matching errors.
+  } finally {
+    if (timeoutId !== undefined) {
+      clearTimeout(timeoutId);
     }
   }
 

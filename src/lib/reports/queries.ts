@@ -2,6 +2,8 @@ import "server-only";
 import { connection } from "next/server";
 import { getCurrentUser } from "@/lib/auth/session";
 import {
+  getCategoryLabel,
+  getLocationLabel,
   REPORT_STATUSES,
   type HandoverMethod,
   type LocationCode,
@@ -335,4 +337,147 @@ export async function getOwnerPrivateDetails(
         : null,
     privatePhotoUrl,
   };
+}
+
+export interface OwnerReportMatchItem {
+  id: string;
+  counterpartId: string;
+  title: string;
+  categoryLabel: string;
+  locationText: string;
+  incidentDate: string;
+  confidence: "high" | "possible";
+}
+
+/**
+ * Fetch high and possible match suggestions for a report owned by the current signed-in user.
+ * Reads matches through RLS (matches_select_owner) and counterpart fields from public_reports_v only.
+ */
+export async function getOwnerReportMatches(
+  reportId: string,
+  reportType: ReportType,
+): Promise<OwnerReportMatchItem[] | null> {
+  const validId = parseReportId(reportId);
+  if (!validId) {
+    return null;
+  }
+
+  const currentUser = await getCurrentUser();
+  if (!currentUser) {
+    return null;
+  }
+
+  await connection();
+
+  let supabase;
+  try {
+    supabase = await createSupabaseServerClient();
+  } catch {
+    return null;
+  }
+
+  const { data: ownershipRow, error: ownershipError } = await supabase
+    .from("reports")
+    .select("id, user_id")
+    .eq("id", validId)
+    .maybeSingle();
+
+  if (ownershipError || !ownershipRow || ownershipRow.user_id !== currentUser.id) {
+    return null;
+  }
+
+  const ownMatchColumn = reportType === "lost" ? "lost_report_id" : "found_report_id";
+  const counterpartColumn =
+    reportType === "lost" ? "found_report_id" : "lost_report_id";
+
+  const { data: matchRows, error: matchError } = await supabase
+    .from("matches")
+    .select("id, lost_report_id, found_report_id, confidence, score")
+    .eq(ownMatchColumn, validId)
+    .in("confidence", ["high", "possible"])
+    .order("score", { ascending: false })
+    .limit(10);
+
+  if (matchError || !matchRows || matchRows.length === 0) {
+    return [];
+  }
+
+  const counterpartIds = Array.from(
+    new Set(
+      matchRows
+        .map((row) =>
+          counterpartColumn === "found_report_id"
+            ? row.found_report_id
+            : row.lost_report_id,
+        )
+        .filter((value): value is string => typeof value === "string"),
+    ),
+  );
+
+  if (counterpartIds.length === 0) {
+    return [];
+  }
+
+  const { data: publicRows, error: publicError } = await supabase
+    .from("public_reports_v")
+    .select("id, title, category, location_code, location_detail, incident_date")
+    .in("id", counterpartIds);
+
+  if (publicError || !publicRows) {
+    return [];
+  }
+
+  const publicById = new Map<
+    string,
+    {
+      id: string;
+      title: string;
+      category: ReportCategory;
+      location_code: LocationCode;
+      location_detail: string | null;
+      incident_date: string;
+    }
+  >();
+
+  for (const row of publicRows) {
+    publicById.set(String(row.id), {
+      id: String(row.id),
+      title: String(row.title),
+      category: row.category as ReportCategory,
+      location_code: row.location_code as LocationCode,
+      location_detail:
+        typeof row.location_detail === "string" ? row.location_detail : null,
+      incident_date: String(row.incident_date),
+    });
+  }
+
+  const results: OwnerReportMatchItem[] = [];
+  for (const match of matchRows) {
+    const counterpartId =
+      counterpartColumn === "found_report_id"
+        ? String(match.found_report_id)
+        : String(match.lost_report_id);
+    const counterpart = publicById.get(counterpartId);
+    if (!counterpart) {
+      continue;
+    }
+
+    const baseLoc = getLocationLabel(counterpart.location_code);
+    const locationText =
+      counterpart.location_detail && counterpart.location_detail.trim().length > 0
+        ? `${baseLoc} — ${counterpart.location_detail}`
+        : baseLoc;
+
+    results.push({
+      id: String(match.id),
+      counterpartId,
+      title: counterpart.title,
+      categoryLabel: getCategoryLabel(counterpart.category),
+      locationText,
+      incidentDate: counterpart.incident_date,
+      confidence: match.confidence === "high" ? "high" : "possible",
+    });
+  }
+
+  return results;
 }

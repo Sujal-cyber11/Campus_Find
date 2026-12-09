@@ -144,20 +144,20 @@ All tables have `ALTER TABLE ... ENABLE ROW LEVEL SECURITY;` (deny by default). 
 
 ## 6. Gemini Module Design
 
-All files in `src/lib/gemini/` start with `import 'server-only'`. Model name comes from `process.env.GEMINI_MODEL`.
+All files in `src/lib/gemini/` start with `import 'server-only'`. Model name comes from `process.env.GEMINI_MODEL` (target `gemini-3.5-flash-lite`; default minimal thinking unchanged), with optional `GEMINI_FALLBACK_MODEL` on HTTP 429/503. Free-tier quotas are 15 requests/min and 500/day per model, so `guard.ts` enforces global limits (`14/60s` per model, `450/86400s` per model) plus `15/hr` per user via `consume_rate_limit`.
 
 | File | Signature | Zod Schema (clamped & stripped) | Timeout / Limits / Fallback |
 |---|---|---|---|
-| `client.ts` | `getGeminiClient(): GoogleGenAI \| null` | N/A | Returns `null` if `GEMINI_API_KEY` or `GEMINI_MODEL` missing |
-| `describe.ts` | `describeItemPhoto(buf: Buffer, mime: string): Promise<PhotoDesc \| null>` | `{ titleSuggestion: <=100, description: <=400, categoryHint: enum }` | 4s `AbortSignal.timeout(4000)`, 0 retries; max 4 MB; fallback `null` (manual entry) |
-| `improve.ts` | `improveDescription(input: { category, title, description }): Promise<ImprovedDesc \| null>` | `{ improvedTitle: <=100, improvedDescription: <=600 }` | 4s timeout, 0 retries; input <= 1000 chars; fallback `null` (keeps original text) |
-| `compare.ts` | `compareReportsSemantic(source, candidates[]): Promise<Map<string, number>>` | `Array<{ candidateId: uuid, similarity: 0..1 }>` (<= 5 items) | 4s timeout, 0 retries; fallback empty map -> deterministic token similarity used |
+| `client.ts` | `getGeminiClient(): GoogleGenAI \| null` | N/A | Returns `null` if `GEMINI_API_KEY` or `GEMINI_MODEL` missing; optional `GEMINI_FALLBACK_MODEL` |
+| `describe.ts` | `describeItemPhoto(buf: Uint8Array, mime: string)` | `{ titleSuggestion: <=100, description: <=400, categoryHint: enum }` | 8s timeout, 0 retries; max 4 MB; sensitive hint discarded; fallback unavailable |
+| `improve.ts` | `improveDescription({ category, title, description })` | `{ improvedTitle: <=100, improvedDescription: <=600 }` | 6s timeout, 0 retries; rephrase only; fallback unavailable (keeps original text) |
+| `compare.ts` | `compareReportsSemantic(source, candidates[])` | `Array<{ candidateId: uuid, similarity: 0..1 }>` (<= 5 items) | 5s timeout, 0 retries; public fields only; fallback empty map -> deterministic Jaccard |
 
-**Prompt-Injection Defences:** User text is wrapped in quoted XML delimiters (`<user_data>...</user_data>`) with system instructions declaring it untrusted data; `responseMimeType: 'application/json'` + strict Zod `.parse()` strips extra fields and clamps strings; Gemini output never triggers status, role, ownership, or claim-approval changes.
+**Prompt-Injection Defences:** User text is sanitized (`<` and `>` replaced) and wrapped inside `<user_data>...</user_data>` with system instructions declaring it untrusted data; `responseMimeType: 'application/json'` + response schema + strict Zod `.parse()` clamps strings and drops invalid scores/unknown candidate IDs; Gemini output never triggers status, role, ownership, or claim-approval changes.
 
 ## 7. Matching Engine Design
 
-Runs server-side (`src/lib/matching/engine.ts`) immediately after report creation (fire-and-await with 4s Gemini budget so report creation stays responsive):
+Runs server-side (`src/lib/matching/engine.ts`) immediately after report creation within a 7s total budget (skips Gemini compare if `< 3s` remain so Vercel's 10s limit is not hit):
 1. Query active opposite-type reports (`lost` <-> `found`) where `user_id <> source.user_id`.
 2. **Deterministic signals (0..1 each, weighted sum * 100):**
    - **Category (35%):** `1.0` exact match; `0.5` related pair (`id_card`<->`wallet_cards`, `electronics`<->`accessories`); `0.0` otherwise.
@@ -176,7 +176,7 @@ Postgres-backed via `rate_limits` and atomic `consume_rate_limit(p_key text, p_l
 | Signup / Login | `ip:<addr>` | 10 / 15 min | HTTP 429 + retry message / Fail-closed (503) |
 | Create Report | `user:<id>` & `ip:<addr>` | 5 / 1 hr | Typed error / Fail-closed |
 | Upload Photo | `user:<id>` & `ip:<addr>` | 10 / 1 hr | HTTP 429 / Fail-closed |
-| Gemini Describe / Improve | `user:<id>` | 15 / 1 hr | Typed error / Fail-closed (protects API spend) |
+| Gemini Describe / Improve / Compare | `user:<id>`, `gemini:min:<model>`, `gemini:day:<model>` | 15/1 hr per user; 14/1 min & 450/day per model | Typed unavailable error / Fail-closed (app stays usable manually) |
 | Submit Claim | `user:<id>` | 5 / 1 hr | Typed error / Fail-closed |
 | Review Claim / Flag | `user:<id>` | 20 / 1 hr (review), 10 / 1 hr (flag) | Typed error / Fail-closed |
 | Search / Browse API (if used) | `ip:<addr>` | 60 / 1 min | HTTP 429 / Fail-open for read-only browse |
@@ -267,3 +267,4 @@ Postgres-backed via `rate_limits` and atomic `consume_rate_limit(p_key text, p_l
 - **Privacy RPCs & Service-Role Scope (8):** Finder/claimant profile reads use `SECURITY DEFINER` RPCs (`get_claims_for_owned_report`, `get_accepted_claim_handover`), never `service_role`. Service-role is restricted to `src/lib/matching/engine.ts`, `src/lib/notifications/service.ts`, and admin helpers that cannot use definer RPCs.
 - **Sensitive Text Guard & Auth Rate-Limit Note (9–10):** `id_card`/`wallet_cards` forms warn against typing ID/card numbers, and server validation rejects descriptions with `>= 6` consecutive digits (Step 5). `SECURITY.md` notes app rate limits do not cover direct Supabase Auth calls while DB triggers backstop table mutations (Step 11).
 - **Upload Size Cap (Vercel Limit):** Maximum uploaded photo size is capped at 4 MB (with a 5 MB Server Actions body size limit) to stay within Vercel's ~4.5 MB request body limit.
+- **Gemini Quotas & Time Budgets:** Uses `GEMINI_MODEL` (`gemini-3.5-flash-lite`, default minimal thinking) plus optional `GEMINI_FALLBACK_MODEL` on 429/503; `guard.ts` enforces 15/hr per user and 14/min + 450/day per model (under the 15 RPM / 500 RPD free tier); timeouts are 8s (`describe`), 6s (`improve`), 5s (`compare`), and matching caps total runtime at 7s (skipping Gemini when under 3s remain).
