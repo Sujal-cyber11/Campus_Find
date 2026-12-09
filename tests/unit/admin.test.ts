@@ -42,6 +42,7 @@ import {
   runExpiryAction,
   setAccountStatusAction,
 } from "@/lib/admin/actions";
+import { getAdminOverview } from "@/lib/admin/queries";
 import {
   dismissFlagSchema,
   removeFlaggedReportSchema,
@@ -92,9 +93,12 @@ describe("requireAdmin access guard", () => {
     createSupabaseServerClientMock.mockReset();
   });
 
-  it("redirects logged-out visitors to /login and non-admins to /dashboard", async () => {
+  it("redirects logged-out visitors to /login, suspended users to /login?error=suspended, and non-admins to /dashboard", async () => {
     mockSessionProfile({ userId: null });
     await expect(requireAdmin()).rejects.toThrow("NEXT_REDIRECT:/login");
+
+    mockSessionProfile({ userId: ADMIN_ID, role: "admin", accountStatus: "suspended" });
+    await expect(requireAdmin()).rejects.toThrow("NEXT_REDIRECT:/login?error=suspended");
 
     mockSessionProfile({ userId: OTHER_USER_ID, role: "user", accountStatus: "active" });
     await expect(requireAdmin()).rejects.toThrow("NEXT_REDIRECT:/dashboard");
@@ -174,5 +178,60 @@ describe("admin actions enforcement and fail-closed limits", () => {
 
     const res3 = await runExpiryAction({});
     expect(res3.ok).toBe(false);
+  });
+
+  it("redirects non-admins and unauthenticated users in getAdminOverview and invokes exact RPCs for valid admin actions", async () => {
+    mockSessionProfile({ userId: null });
+    await expect(getAdminOverview()).rejects.toThrow("NEXT_REDIRECT:/login");
+
+    mockSessionProfile({ userId: OTHER_USER_ID, role: "user", accountStatus: "active" });
+    await expect(getAdminOverview()).rejects.toThrow("NEXT_REDIRECT:/dashboard");
+
+    const rpcMock = vi.fn().mockResolvedValue({ data: 2, error: null });
+    consumeRateLimitMock.mockResolvedValue({ allowed: true, remaining: 59, resetAt: "" });
+    createSupabaseServerClientMock.mockResolvedValue({
+      auth: {
+        getUser: async () => ({
+          data: { user: { id: ADMIN_ID, email: "admin@example.com" } },
+          error: null,
+        }),
+      },
+      from: () => ({
+        select: () => ({
+          eq: () => ({
+            single: async () => ({
+              data: {
+                id: ADMIN_ID,
+                display_name: "Admin",
+                role: "admin",
+                account_status: "active",
+              },
+              error: null,
+            }),
+          }),
+        }),
+      }),
+      rpc: rpcMock,
+    });
+
+    const expiryRes = await runExpiryAction({});
+    expect(expiryRes.ok).toBe(true);
+    expect(rpcMock).toHaveBeenCalledWith("expire_stale_reports");
+
+    const removeFd = new FormData();
+    removeFd.set("flag_id", FLAG_ID);
+    removeFd.set("report_id", REPORT_ID);
+    const removeRes = await removeFlaggedReportAction({}, removeFd);
+    expect(removeRes.ok).toBe(true);
+    expect(rpcMock).toHaveBeenCalledWith("admin_moderate_report", {
+      p_report_id: REPORT_ID,
+      p_new_status: "rejected",
+      p_reason: "Removed after flag review",
+    });
+    expect(rpcMock).toHaveBeenCalledWith("admin_moderate_flag", {
+      p_flag_id: FLAG_ID,
+      p_status: "actioned",
+      p_notes: "Removed after flag review",
+    });
   });
 });

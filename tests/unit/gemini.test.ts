@@ -6,10 +6,12 @@ const {
   consumeRateLimitMock,
   requireActiveUserMock,
   describeItemPhotoMock,
+  improveDescriptionMock,
 } = vi.hoisted(() => ({
   consumeRateLimitMock: vi.fn(),
   requireActiveUserMock: vi.fn(),
   describeItemPhotoMock: vi.fn(),
+  improveDescriptionMock: vi.fn(),
 }));
 
 vi.mock("@/lib/rate-limit/limiter", () => ({
@@ -24,7 +26,12 @@ vi.mock("@/lib/gemini/describe", () => ({
   describeItemPhoto: describeItemPhotoMock,
 }));
 
+vi.mock("@/lib/gemini/improve", () => ({
+  improveDescription: improveDescriptionMock,
+}));
+
 import { POST as describePost } from "@/app/api/gemini/describe/route";
+import { POST as improvePost } from "@/app/api/gemini/improve/route";
 import { acquireGeminiBudget } from "@/lib/gemini/guard";
 import { sanitizeUserText, wrapUserData } from "@/lib/gemini/prompts";
 import {
@@ -182,6 +189,24 @@ describe("assertSameOrigin", () => {
     expect(
       assertSameOrigin(matchingSiteUrl, "https://campusfind.vercel.app"),
     ).toBeNull();
+
+    const subdomainMismatch = new Request(
+      "https://campusfind.example.com/api/gemini/improve",
+      {
+        method: "POST",
+        headers: { origin: "https://evil.campusfind.example.com" },
+      },
+    );
+    expect(assertSameOrigin(subdomainMismatch)?.status).toBe(403);
+    expect(assertSameOrigin(subdomainMismatch)?.headers.get("Cache-Control")).toBe(
+      "no-store",
+    );
+
+    const nonHttpOrigin = new Request("https://campusfind.example.com/api/gemini/improve", {
+      method: "POST",
+      headers: { origin: "javascript://campusfind.example.com" },
+    });
+    expect(assertSameOrigin(nonHttpOrigin)?.status).toBe(403);
   });
 });
 
@@ -224,5 +249,67 @@ describe("POST /api/gemini/describe sensitive category guard", () => {
     }
 
     expect(describeItemPhotoMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects cross-origin and unauthenticated calls on /api/gemini/improve and returns validated AI output", async () => {
+    const crossOriginReq = new Request("https://campusfind.example.com/api/gemini/improve", {
+      method: "POST",
+      headers: { origin: "https://attacker.example.net" },
+      body: JSON.stringify({}),
+    });
+    expect((await improvePost(crossOriginReq)).status).toBe(403);
+
+    requireActiveUserMock.mockRejectedValueOnce(new Error("NEXT_REDIRECT:/login"));
+    const unauthReq = new Request("https://campusfind.example.com/api/gemini/improve", {
+      method: "POST",
+      headers: {
+        host: "campusfind.example.com",
+        origin: "https://campusfind.example.com",
+      },
+      body: JSON.stringify({}),
+    });
+    expect((await improvePost(unauthReq)).status).toBe(401);
+
+    requireActiveUserMock.mockResolvedValue({
+      id: "11111111-1111-4111-8111-111111111111",
+      email: "student@example.com",
+      displayName: "Student",
+      role: "user",
+      accountStatus: "active",
+    });
+    consumeRateLimitMock.mockResolvedValue({ allowed: true, remaining: 14, resetAt: "" });
+    vi.stubEnv("GEMINI_MODEL", "gemini-3.5-flash-lite");
+    improveDescriptionMock.mockResolvedValueOnce({
+      ok: true,
+      data: {
+        improvedTitle: "Black Casio fx-991ES calculator",
+        improvedDescription: "Scientific calculator found near Block 2.",
+      },
+    });
+
+    const okReq = new Request("https://campusfind.example.com/api/gemini/improve", {
+      method: "POST",
+      headers: {
+        host: "campusfind.example.com",
+        origin: "https://campusfind.example.com",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        category: "electronics",
+        title: "Calculator",
+        description: "Found a black Casio calculator near Block 2.",
+      }),
+    });
+
+    const okRes = await improvePost(okReq);
+    vi.unstubAllEnvs();
+    expect(okRes.status).toBe(200);
+    expect(okRes.headers.get("Cache-Control")).toBe("no-store");
+    const json = (await okRes.json()) as {
+      ok: boolean;
+      data?: { improvedTitle: string };
+    };
+    expect(json.ok).toBe(true);
+    expect(json.data?.improvedTitle).toBe("Black Casio fx-991ES calculator");
   });
 });

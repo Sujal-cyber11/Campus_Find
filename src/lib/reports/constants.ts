@@ -112,14 +112,23 @@ const HANDOVER_LABEL_MAP: Record<string, string> = Object.fromEntries(
   HANDOVER_METHODS.map((item) => [item.code, item.label]),
 );
 
+/**
+ * Return the human-readable label for a report category code.
+ */
 export function getCategoryLabel(code: string): string {
   return CATEGORY_LABEL_MAP[code] ?? "Other";
 }
 
+/**
+ * Return the human-readable label for an ADGIPS campus location code.
+ */
 export function getLocationLabel(code: string): string {
   return LOCATION_LABEL_MAP[code] ?? "Other";
 }
 
+/**
+ * Return the human-readable label for a found-item handover method code, or null.
+ */
 export function getHandoverMethodLabel(code: string | null): string | null {
   if (!code) {
     return null;
@@ -127,6 +136,9 @@ export function getHandoverMethodLabel(code: string | null): string | null {
   return HANDOVER_LABEL_MAP[code] ?? null;
 }
 
+/**
+ * Return the display label for a report status code.
+ */
 export function getStatusLabel(status: string): string {
   if (status in REPORT_STATUS_LABELS) {
     return REPORT_STATUS_LABELS[status as ReportStatus];
@@ -134,6 +146,9 @@ export function getStatusLabel(status: string): string {
   return "Unknown";
 }
 
+/**
+ * Return true when a report category requires private-bucket photo storage.
+ */
 export function isSensitiveCategory(category: string): boolean {
   return (SENSITIVE_CATEGORIES as ReadonlyArray<string>).includes(category);
 }

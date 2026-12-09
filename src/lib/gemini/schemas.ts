@@ -40,6 +40,9 @@ export const CompareSchema = z.array(CompareCandidateSchema).max(5);
 
 export type CompareCandidateScore = z.infer<typeof CompareCandidateSchema>;
 
+/**
+ * Parse and validate JSON returned by the photo-description Gemini prompt.
+ */
 export function parsePhotoDescJson(rawText: string): PhotoDescOutput | null {
   try {
     const parsed: unknown = JSON.parse(rawText);
@@ -50,6 +53,9 @@ export function parsePhotoDescJson(rawText: string): PhotoDescOutput | null {
   }
 }
 
+/**
+ * Parse and validate JSON returned by the description-improvement Gemini prompt.
+ */
 export function parseImproveJson(rawText: string): ImproveOutput | null {
   try {
     const parsed: unknown = JSON.parse(rawText);

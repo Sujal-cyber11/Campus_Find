@@ -245,6 +245,26 @@ describe("claim-form and flag visibility logic", () => {
         hasExistingClaim: false,
       }),
     ).toBe("claim_form");
+
+    expect(
+      determineClaimPanelState({
+        reportType: "found",
+        reportStatus: "expired",
+        isSignedIn: true,
+        isOwner: false,
+        hasExistingClaim: false,
+      }),
+    ).toBe("none");
+
+    expect(
+      determineClaimPanelState({
+        reportType: "found",
+        reportStatus: "rejected",
+        isSignedIn: true,
+        isOwner: false,
+        hasExistingClaim: false,
+      }),
+    ).toBe("none");
   });
 
   it("shows flag form only to signed-in non-owners", () => {

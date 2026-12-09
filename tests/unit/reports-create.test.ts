@@ -144,5 +144,61 @@ describe("createReportSchema", () => {
         description: "Dropped near the central library reading hall.",
       }).success,
     ).toBe(true);
+
+    // Non-sensitive categories allow 6+ consecutive digits (e.g., model numbers)
+    expect(
+      createReportSchema.safeParse({
+        ...BASE_LOST_INPUT,
+        category: "electronics",
+        title: "Calculator FX991122",
+        description: "Scientific calculator with model serial 123456 on back.",
+      }).success,
+    ).toBe(true);
+  });
+
+  it("enforces optional field length limits and rejects invalid calendar dates or lost handover_note", () => {
+    expect(
+      createReportSchema.safeParse({
+        ...BASE_LOST_INPUT,
+        incident_date: "2026-02-30",
+      }).success,
+    ).toBe(false);
+
+    expect(
+      createReportSchema.safeParse({
+        ...BASE_LOST_INPUT,
+        location_code: "other",
+        location_detail: "d".repeat(121),
+      }).success,
+    ).toBe(false);
+
+    expect(
+      createReportSchema.safeParse({
+        ...BASE_LOST_INPUT,
+        private_notes: "p".repeat(1001),
+      }).success,
+    ).toBe(false);
+
+    expect(
+      createReportSchema.safeParse({
+        ...BASE_FOUND_INPUT,
+        handover_method: "collection_point",
+        handover_note: "h".repeat(500),
+      }).success,
+    ).toBe(true);
+
+    expect(
+      createReportSchema.safeParse({
+        ...BASE_FOUND_INPUT,
+        handover_note: "h".repeat(501),
+      }).success,
+    ).toBe(false);
+
+    expect(
+      createReportSchema.safeParse({
+        ...BASE_LOST_INPUT,
+        handover_note: "Cannot specify handover note on lost items",
+      }).success,
+    ).toBe(false);
   });
 });

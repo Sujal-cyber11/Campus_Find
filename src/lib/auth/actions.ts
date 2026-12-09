@@ -4,6 +4,7 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { getSafeRedirectPath } from "@/lib/auth/redirect";
 import { loginSchema, signupSchema } from "@/lib/auth/validation";
+import { readFormString as readStringField } from "@/lib/forms/form-data";
 import {
   consumeRateLimit,
   extractClientIp,
@@ -20,11 +21,6 @@ export interface AuthFormState {
 
 const AUTH_LIMIT = 10;
 const AUTH_WINDOW_SECONDS = 900;
-
-function readStringField(formData: FormData, key: string): string {
-  const value = formData.get(key);
-  return typeof value === "string" ? value : "";
-}
 
 function logSupabaseAuthError(
   action: "signup" | "login",

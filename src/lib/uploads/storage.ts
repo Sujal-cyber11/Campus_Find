@@ -12,6 +12,9 @@ export type ReportPhotoBucket =
   | typeof PUBLIC_PHOTO_BUCKET
   | typeof PRIVATE_PHOTO_BUCKET;
 
+/**
+ * Select the public or private storage bucket based on whether the category is sensitive.
+ */
 export function getBucketForCategory(category: ReportCategory): ReportPhotoBucket {
   return isSensitiveCategory(category)
     ? PRIVATE_PHOTO_BUCKET

@@ -4,6 +4,10 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { requireActiveUser } from "@/lib/auth/session";
 import {
+  readFormString as readStringField,
+  readOptionalFormString as readOptionalField,
+} from "@/lib/forms/form-data";
+import {
   MATCHING_TOTAL_BUDGET_MS,
   runMatchingForReport,
 } from "@/lib/matching/engine";
@@ -44,20 +48,6 @@ export interface CreateReportFormState {
 
 const REPORT_CREATE_LIMIT = 5;
 const REPORT_CREATE_WINDOW_SECONDS = 3600;
-
-function readStringField(formData: FormData, key: string): string {
-  const value = formData.get(key);
-  return typeof value === "string" ? value : "";
-}
-
-function readOptionalField(formData: FormData, key: string): string | undefined {
-  const value = formData.get(key);
-  if (typeof value !== "string") {
-    return undefined;
-  }
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
-}
 
 /**
  * Validate, upload an optional/required photo, and persist a lost or found report

@@ -243,4 +243,148 @@ describe("runMatchingForReport engine", () => {
     expect(markedIds).toHaveLength(0);
     expect(sentNotifications).toHaveLength(0);
   });
+
+  it("falls back to deterministic matching when Gemini fails or budget has under 3s remaining", async () => {
+    const sourceId = "11111111-1111-4111-8111-111111111111";
+    const candidateId = "33333333-3333-4333-8333-333333333333";
+    const insertedUsedGemini: boolean[] = [];
+
+    const mockDb: MatchingAdminDb = {
+      async fetchSourceReport() {
+        return {
+          id: sourceId,
+          user_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          type: "lost",
+          category: "keys",
+          title: "Hostel bike keys",
+          description: "Silver Honda key with black leather strap",
+          location_code: "parking_area",
+          location_detail: null,
+          incident_date: "2026-06-15",
+          status: "active",
+        };
+      },
+      async fetchOppositeCandidates() {
+        return [
+          {
+            id: candidateId,
+            user_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            type: "found",
+            category: "keys",
+            title: "Honda bike key black strap",
+            description: "Found near parking area gate",
+            location_code: "parking_area",
+            location_detail: null,
+            incident_date: "2026-06-15",
+          },
+        ];
+      },
+      async insertMatchesIgnoreDuplicates(rows) {
+        for (const r of rows) {
+          insertedUsedGemini.push(r.used_gemini);
+        }
+        return rows.map((r) => ({
+          id: "99999999-9999-4999-8999-999999999999",
+          lost_report_id: r.lost_report_id,
+          found_report_id: r.found_report_id,
+          confidence: r.confidence,
+        }));
+      },
+      async markReportMatched() {},
+      async insertNotifications() {},
+    };
+
+    const compareUnavailable = vi.fn().mockResolvedValue({
+      ok: false,
+      message: "AI suggestions are unavailable right now.",
+    });
+
+    await runMatchingForReport(sourceId, {
+      db: mockDb,
+      acquireBudget: async () => ({ ok: true }),
+      compareSemantic: compareUnavailable,
+    });
+
+    expect(compareUnavailable).toHaveBeenCalledTimes(1);
+    expect(insertedUsedGemini).toEqual([false]);
+
+    // When less than 3s remain in the 7s budget, compareSemantic must be skipped
+    insertedUsedGemini.length = 0;
+    const compareSkipped = vi.fn();
+    let tick = 0;
+    await runMatchingForReport(sourceId, {
+      db: mockDb,
+      acquireBudget: async () => ({ ok: true }),
+      compareSemantic: compareSkipped,
+      now: () => {
+        tick += 1;
+        return tick === 1 ? 1_000_000 : 1_005_000;
+      },
+    });
+
+    expect(compareSkipped).not.toHaveBeenCalled();
+    expect(insertedUsedGemini).toEqual([false]);
+  });
+
+  it("stores low-confidence matches (35..49) without marking matched or sending notifications", async () => {
+    const sourceId = "11111111-1111-4111-8111-111111111111";
+    const candidateId = "33333333-3333-4333-8333-333333333333";
+    const markedIds: string[] = [];
+    const notificationsCount: number[] = [];
+
+    const mockDb: MatchingAdminDb = {
+      async fetchSourceReport() {
+        return {
+          id: sourceId,
+          user_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          type: "lost",
+          category: "books_notes",
+          title: "Discrete math notes",
+          description: "Blue notebook",
+          location_code: "canteen",
+          location_detail: null,
+          incident_date: "2026-06-15",
+          status: "active",
+        };
+      },
+      async fetchOppositeCandidates() {
+        return [
+          {
+            id: candidateId,
+            user_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            type: "found",
+            category: "books_notes",
+            title: "Chemistry lab record",
+            description: "Spiral cover",
+            location_code: "parking_area",
+            location_detail: null,
+            incident_date: "2026-06-08",
+          },
+        ];
+      },
+      async insertMatchesIgnoreDuplicates(rows) {
+        return rows.map((r) => ({
+          id: "99999999-9999-4999-8999-999999999999",
+          lost_report_id: r.lost_report_id,
+          found_report_id: r.found_report_id,
+          confidence: r.confidence,
+        }));
+      },
+      async markReportMatched(id) {
+        markedIds.push(id);
+      },
+      async insertNotifications(rows) {
+        notificationsCount.push(rows.length);
+      },
+    };
+
+    await runMatchingForReport(sourceId, {
+      db: mockDb,
+      acquireBudget: async () => ({ ok: false, reason: "busy", message: "off" }),
+    });
+
+    // Category 35 + Date(7d = 0.5*15 = 7.5) => 43 (low confidence)
+    expect(markedIds).toHaveLength(0);
+    expect(notificationsCount.every((c) => c === 0)).toBe(true);
+  });
 });

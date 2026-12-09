@@ -13,6 +13,9 @@ import {
 
 export const reportIdSchema = z.string().uuid();
 
+/**
+ * Validate a route parameter as a UUID, returning the normalized string or null.
+ */
 export function parseReportId(value: string): string | null {
   const result = reportIdSchema.safeParse(value);
   return result.success ? result.data : null;

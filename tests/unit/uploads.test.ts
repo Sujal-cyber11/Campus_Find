@@ -52,6 +52,37 @@ describe("validateImageUpload", () => {
     expect(result.ext).toBe("jpg");
     expect(result.mime).toBe("image/jpeg");
     expect(result.buffer.byteLength).toBe(JPEG_HEADER.byteLength);
+
+    const pngResult = await validateImageUpload(
+      new File([PNG_HEADER], "scan.png", { type: "image/png" }),
+    );
+    expect(pngResult.ext).toBe("png");
+    expect(pngResult.mime).toBe("image/png");
+
+    const webpResult = await validateImageUpload(
+      new File([WEBP_HEADER], "pic.webp", { type: "image/webp" }),
+    );
+    expect(webpResult.ext).toBe("webp");
+    expect(webpResult.mime).toBe("image/webp");
+  });
+
+  it("accepts exact 4 MB boundary and rejects unsupported MIME types", async () => {
+    const exactLimit = new Uint8Array(MAX_PHOTO_BYTES);
+    exactLimit.set(JPEG_HEADER, 0);
+    const okResult = await validateImageUpload(
+      new File([exactLimit], "exact.jpg", { type: "image/jpeg" }),
+    );
+    expect(okResult.buffer.byteLength).toBe(MAX_PHOTO_BYTES);
+
+    const gifMime = new File([PNG_HEADER], "anim.gif", { type: "image/gif" });
+    await expect(validateImageUpload(gifMime)).rejects.toThrow(
+      UploadValidationError,
+    );
+
+    const missingMime = new File([JPEG_HEADER], "no-type.jpg", { type: "" });
+    await expect(validateImageUpload(missingMime)).rejects.toThrow(
+      UploadValidationError,
+    );
   });
 
   it("rejects zero-byte files", async () => {

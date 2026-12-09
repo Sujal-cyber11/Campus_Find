@@ -7,6 +7,10 @@ import {
   setAccountStatusSchema,
 } from "@/lib/admin/validation";
 import { requireAdmin } from "@/lib/auth/session";
+import {
+  readFormString as readStringField,
+  readOptionalFormString as readOptionalField,
+} from "@/lib/forms/form-data";
 import { consumeRateLimit } from "@/lib/rate-limit/limiter";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
@@ -18,20 +22,6 @@ export interface AdminActionState {
 
 const ADMIN_ACTION_LIMIT = 60;
 const ONE_HOUR_SECONDS = 3600;
-
-function readStringField(formData: FormData, key: string): string {
-  const value = formData.get(key);
-  return typeof value === "string" ? value : "";
-}
-
-function readOptionalField(formData: FormData, key: string): string | undefined {
-  const value = formData.get(key);
-  if (typeof value !== "string") {
-    return undefined;
-  }
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
-}
 
 async function checkAdminRateLimit(adminId: string): Promise<AdminActionState | null> {
   try {

@@ -9,6 +9,10 @@ import {
   reviewSchema,
   withdrawClaimSchema,
 } from "@/lib/claims/validation";
+import {
+  readFormString as readStringField,
+  readOptionalFormString as readOptionalField,
+} from "@/lib/forms/form-data";
 import { buildClaimNotification } from "@/lib/notifications/builders";
 import {
   createNotification,
@@ -28,20 +32,6 @@ const CLAIM_SUBMIT_LIMIT = 5;
 const CLAIM_REVIEW_LIMIT = 20;
 const FLAG_LIMIT = 10;
 const ONE_HOUR_SECONDS = 3600;
-
-function readStringField(formData: FormData, key: string): string {
-  const value = formData.get(key);
-  return typeof value === "string" ? value : "";
-}
-
-function readOptionalField(formData: FormData, key: string): string | undefined {
-  const value = formData.get(key);
-  if (typeof value !== "string") {
-    return undefined;
-  }
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
-}
 
 async function safeCheckRateLimit(
   key: string,
