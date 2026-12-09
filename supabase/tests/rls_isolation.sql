@@ -267,7 +267,7 @@ BEGIN
   END;
   IF NOT v_blocked THEN
     RAISE EXCEPTION 'FAIL: user_a updated own account_status';
-  END;
+  END IF;
 
   v_blocked := false;
   BEGIN
@@ -298,7 +298,7 @@ BEGIN
   BEGIN
     INSERT INTO public.reports (user_id, type, category, title, description, location_code, incident_date, status)
     VALUES (v_user_a, 'lost', 'keys', 'Bad Status', 'Trying to insert report directly as resolved.', 'canteen', current_date, 'resolved');
-  EXCEPTION WHEN insufficient_privilege OR SQLSTATE '42501' THEN
+  EXCEPTION WHEN insufficient_privilege THEN
     v_blocked := true;
   END;
   IF NOT v_blocked THEN
@@ -331,7 +331,7 @@ BEGIN
   BEGIN
     INSERT INTO public.reports (user_id, type, category, title, description, location_code, incident_date)
     VALUES (v_throttle_user, 'lost', 'keys', 'Throttle Item 11', 'This 11th insert within one hour must fail.', 'canteen', current_date);
-  EXCEPTION WHEN SQLSTATE 'P0001' THEN
+  EXCEPTION WHEN raise_exception THEN
     v_blocked := true;
   END;
   IF NOT v_blocked THEN
