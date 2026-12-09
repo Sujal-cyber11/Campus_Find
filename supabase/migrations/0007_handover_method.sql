@@ -11,7 +11,11 @@ ALTER TABLE public.reports
 ALTER TABLE public.reports
   ADD CONSTRAINT chk_reports_handover_method CHECK (
     (type = 'lost' AND handover_method IS NULL)
-    OR (type = 'found' AND handover_method IN ('direct', 'collection_point'))
+    OR (
+      type = 'found'
+      AND handover_method IS NOT NULL
+      AND handover_method IN ('direct', 'collection_point')
+    )
   );
 
 -- 2. Extend anon SELECT and authenticated UPDATE column grants to include handover_method
