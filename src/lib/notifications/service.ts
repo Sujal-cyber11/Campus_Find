@@ -1,17 +1,44 @@
 import "server-only";
+import type {
+  NotificationInsertPayload,
+  NotificationKind,
+} from "@/lib/notifications/builders";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 
-export interface NotificationInsertPayload {
-  user_id: string;
-  kind: "match_found" | "claim_received" | "claim_accepted" | "claim_rejected" | "report_moderated";
+export type { NotificationInsertPayload, NotificationKind };
+
+export interface CreateNotificationInput {
+  userId: string;
+  kind: NotificationKind;
   title: string;
   body: string;
-  link_path: string;
+  linkPath: string;
 }
 
 function clampText(value: string, maxLength: number): string {
   const trimmed = value.trim();
   return trimmed.length > maxLength ? trimmed.slice(0, maxLength) : trimmed;
+}
+
+/**
+ * Insert a single server-generated notification using the admin (service-role) client.
+ */
+export async function createNotification(
+  input: CreateNotificationInput,
+  adminClient = createSupabaseAdminClient(),
+): Promise<void> {
+  await insertServerNotifications(
+    [
+      {
+        user_id: input.userId,
+        kind: input.kind,
+        title: input.title,
+        body: input.body,
+        link_path: input.linkPath,
+      },
+    ],
+    adminClient,
+  );
 }
 
 /**

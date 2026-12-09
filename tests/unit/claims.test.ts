@@ -1,0 +1,309 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("server-only", () => ({}));
+
+const {
+  requireActiveUserMock,
+  consumeRateLimitMock,
+  createSupabaseServerClientMock,
+} = vi.hoisted(() => ({
+  requireActiveUserMock: vi.fn(),
+  consumeRateLimitMock: vi.fn(),
+  createSupabaseServerClientMock: vi.fn(),
+}));
+
+vi.mock("@/lib/auth/session", () => ({
+  requireActiveUser: requireActiveUserMock,
+}));
+
+vi.mock("@/lib/rate-limit/limiter", () => ({
+  consumeRateLimit: consumeRateLimitMock,
+}));
+
+vi.mock("@/lib/supabase/server", () => ({
+  createSupabaseServerClient: createSupabaseServerClientMock,
+}));
+
+vi.mock("next/cache", () => ({
+  revalidatePath: vi.fn(),
+}));
+
+import {
+  flagReportAction,
+  resolveReportAction,
+  reviewClaimAction,
+  submitClaimAction,
+  withdrawClaimAction,
+} from "@/lib/claims/actions";
+import {
+  claimSchema,
+  flagSchema,
+  reviewSchema,
+} from "@/lib/claims/validation";
+import {
+  canUserFlagReport,
+  determineClaimPanelState,
+} from "@/lib/claims/visibility";
+import { buildClaimNotification } from "@/lib/notifications/builders";
+
+const VALID_UUID_A = "11111111-1111-4111-8111-111111111111";
+const VALID_UUID_B = "22222222-2222-4222-8222-222222222222";
+
+describe("claims, review, and flag Zod schemas", () => {
+  it("enforces evidence_text length boundaries (14/15/1000/1001)", () => {
+    expect(
+      claimSchema.safeParse({
+        report_id: VALID_UUID_A,
+        evidence_text: "a".repeat(14),
+      }).success,
+    ).toBe(false);
+
+    expect(
+      claimSchema.safeParse({
+        report_id: VALID_UUID_A,
+        evidence_text: "a".repeat(15),
+      }).success,
+    ).toBe(true);
+
+    expect(
+      claimSchema.safeParse({
+        report_id: VALID_UUID_A,
+        evidence_text: "b".repeat(1000),
+      }).success,
+    ).toBe(true);
+
+    expect(
+      claimSchema.safeParse({
+        report_id: VALID_UUID_A,
+        evidence_text: "b".repeat(1001),
+      }).success,
+    ).toBe(false);
+  });
+
+  it("validates reviewSchema decisions and reviewer_note length (300/301)", () => {
+    expect(
+      reviewSchema.safeParse({
+        claim_id: VALID_UUID_A,
+        decision: "accepted",
+        reviewer_note: "n".repeat(300),
+      }).success,
+    ).toBe(true);
+
+    expect(
+      reviewSchema.safeParse({
+        claim_id: VALID_UUID_A,
+        decision: "rejected",
+        reviewer_note: "n".repeat(301),
+      }).success,
+    ).toBe(false);
+
+    expect(
+      reviewSchema.safeParse({
+        claim_id: VALID_UUID_A,
+        decision: "pending",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("validates flagSchema reasons and details length (500/501)", () => {
+    for (const reason of [
+      "spam",
+      "inappropriate",
+      "personal_info",
+      "fake",
+      "other",
+    ] as const) {
+      expect(
+        flagSchema.safeParse({
+          report_id: VALID_UUID_A,
+          reason,
+          details: "d".repeat(500),
+        }).success,
+      ).toBe(true);
+    }
+
+    expect(
+      flagSchema.safeParse({
+        report_id: VALID_UUID_A,
+        reason: "unknown_reason",
+      }).success,
+    ).toBe(false);
+
+    expect(
+      flagSchema.safeParse({
+        report_id: VALID_UUID_A,
+        reason: "spam",
+        details: "d".repeat(501),
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe("buildClaimNotification privacy", () => {
+  it("never includes evidence text, reviewer notes, handover notes, emails, or names", () => {
+    const privateClaimFixture = {
+      userId: VALID_UUID_B,
+      reportId: VALID_UUID_A,
+      publicReportTitle: "Black Casio Calculator",
+      evidence_text: "DISTINCTIVE_EVIDENCE_SCRATCH_XY99",
+      reviewer_note: "PRIVATE_REVIEWER_NOTE_77",
+      handover_note_snapshot: "SECRET_HANDOVER_LOCKER_42",
+      claimant_email: "secret.student@example.com",
+      claimant_name: "Private Claimant Name",
+    };
+
+    for (const event of [
+      "claim_received",
+      "claim_accepted",
+      "claim_rejected",
+      "handover_confirmed",
+    ] as const) {
+      const payload = buildClaimNotification({
+        ...privateClaimFixture,
+        event,
+      });
+
+      const serialized = JSON.stringify(payload);
+      expect(serialized).toContain("Black Casio Calculator");
+      expect(serialized).not.toContain(privateClaimFixture.evidence_text);
+      expect(serialized).not.toContain(privateClaimFixture.reviewer_note);
+      expect(serialized).not.toContain(privateClaimFixture.handover_note_snapshot);
+      expect(serialized).not.toContain(privateClaimFixture.claimant_email);
+      expect(serialized).not.toContain(privateClaimFixture.claimant_name);
+    }
+  });
+});
+
+describe("claim-form and flag visibility logic", () => {
+  it("hides claim form for owners, existing claimants, lost items, and resolved reports", () => {
+    expect(
+      determineClaimPanelState({
+        reportType: "found",
+        reportStatus: "active",
+        isSignedIn: true,
+        isOwner: true,
+        hasExistingClaim: false,
+      }),
+    ).toBe("none");
+
+    expect(
+      determineClaimPanelState({
+        reportType: "found",
+        reportStatus: "active",
+        isSignedIn: false,
+        isOwner: false,
+        hasExistingClaim: false,
+      }),
+    ).toBe("login_prompt");
+
+    expect(
+      determineClaimPanelState({
+        reportType: "found",
+        reportStatus: "claim_pending",
+        isSignedIn: true,
+        isOwner: false,
+        hasExistingClaim: true,
+      }),
+    ).toBe("none");
+
+    expect(
+      determineClaimPanelState({
+        reportType: "found",
+        reportStatus: "resolved",
+        isSignedIn: true,
+        isOwner: false,
+        hasExistingClaim: false,
+      }),
+    ).toBe("none");
+
+    expect(
+      determineClaimPanelState({
+        reportType: "found",
+        reportStatus: "resolved",
+        isSignedIn: false,
+        isOwner: false,
+        hasExistingClaim: false,
+      }),
+    ).toBe("none");
+
+    expect(
+      determineClaimPanelState({
+        reportType: "lost",
+        reportStatus: "active",
+        isSignedIn: true,
+        isOwner: false,
+        hasExistingClaim: false,
+      }),
+    ).toBe("none");
+
+    expect(
+      determineClaimPanelState({
+        reportType: "found",
+        reportStatus: "matched",
+        isSignedIn: true,
+        isOwner: false,
+        hasExistingClaim: false,
+      }),
+    ).toBe("claim_form");
+  });
+
+  it("shows flag form only to signed-in non-owners", () => {
+    expect(canUserFlagReport({ isSignedIn: false, isOwner: false })).toBe(false);
+    expect(canUserFlagReport({ isSignedIn: true, isOwner: true })).toBe(false);
+    expect(canUserFlagReport({ isSignedIn: true, isOwner: false })).toBe(true);
+  });
+});
+
+describe("claim and flag actions fail closed when rate limiter errors", () => {
+  beforeEach(() => {
+    requireActiveUserMock.mockReset();
+    consumeRateLimitMock.mockReset();
+    createSupabaseServerClientMock.mockReset();
+
+    requireActiveUserMock.mockResolvedValue({
+      id: VALID_UUID_A,
+      email: "user@example.com",
+      displayName: "User",
+      role: "user",
+      accountStatus: "active",
+    });
+    consumeRateLimitMock.mockRejectedValue(new Error("DB rate limiter down"));
+  });
+
+  it("fails closed across submit, review, withdraw, resolve, and flag without calling DB", async () => {
+    const submitFd = new FormData();
+    submitFd.set("report_id", VALID_UUID_B);
+    submitFd.set("evidence_text", "Distinctive sticker on the back cover");
+    const submitRes = await submitClaimAction({}, submitFd);
+    expect(submitRes.ok).toBe(false);
+    expect(submitRes.error).toBeTruthy();
+
+    const reviewFd = new FormData();
+    reviewFd.set("claim_id", VALID_UUID_B);
+    reviewFd.set("decision", "accepted");
+    const reviewRes = await reviewClaimAction({}, reviewFd);
+    expect(reviewRes.ok).toBe(false);
+    expect(reviewRes.error).toBeTruthy();
+
+    const withdrawFd = new FormData();
+    withdrawFd.set("claim_id", VALID_UUID_B);
+    const withdrawRes = await withdrawClaimAction({}, withdrawFd);
+    expect(withdrawRes.ok).toBe(false);
+    expect(withdrawRes.error).toBeTruthy();
+
+    const resolveFd = new FormData();
+    resolveFd.set("report_id", VALID_UUID_B);
+    const resolveRes = await resolveReportAction({}, resolveFd);
+    expect(resolveRes.ok).toBe(false);
+    expect(resolveRes.error).toBeTruthy();
+
+    const flagFd = new FormData();
+    flagFd.set("report_id", VALID_UUID_B);
+    flagFd.set("reason", "spam");
+    const flagRes = await flagReportAction({}, flagFd);
+    expect(flagRes.ok).toBe(false);
+    expect(flagRes.error).toBeTruthy();
+
+    expect(createSupabaseServerClientMock).not.toHaveBeenCalled();
+  });
+});

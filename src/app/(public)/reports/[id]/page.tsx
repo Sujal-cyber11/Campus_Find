@@ -3,6 +3,10 @@ import Image from "next/image";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
+import { ClaimStatusCard } from "@/components/claims/claim-status-card";
+import { ClaimSubmitForm } from "@/components/claims/claim-submit-form";
+import { FlagReportForm } from "@/components/claims/flag-report-form";
+import { OwnerClaimsPanel } from "@/components/claims/owner-claims-panel";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -16,6 +20,11 @@ import {
   TagIcon,
 } from "@/components/ui/icons";
 import { Skeleton } from "@/components/ui/skeleton";
+import { getReportViewerContext } from "@/lib/claims/queries";
+import {
+  canUserFlagReport,
+  determineClaimPanelState,
+} from "@/lib/claims/visibility";
 import {
   getCategoryLabel,
   getHandoverMethodLabel,
@@ -99,10 +108,22 @@ async function ReportDetailContent({
   }
 
   const { report } = result;
-  const [ownerPrivateDetails, ownerMatches] = await Promise.all([
+  const [ownerPrivateDetails, ownerMatches, viewerContext] = await Promise.all([
     getOwnerPrivateDetails(report.id),
     getOwnerReportMatches(report.id, report.type),
+    getReportViewerContext(report.id),
   ]);
+  const claimPanelState = determineClaimPanelState({
+    reportType: report.type,
+    reportStatus: report.status,
+    isSignedIn: viewerContext.isSignedIn,
+    isOwner: viewerContext.isOwner,
+    hasExistingClaim: viewerContext.ownClaim !== null,
+  });
+  const showFlagForm = canUserFlagReport({
+    isSignedIn: viewerContext.isSignedIn,
+    isOwner: viewerContext.isOwner,
+  });
   const typeLabel = report.type === "lost" ? "Lost" : "Found";
   const categoryLabel = getCategoryLabel(report.category);
   const locationBase = getLocationLabel(report.locationCode);
@@ -235,8 +256,54 @@ async function ReportDetailContent({
               </Button>
             </Card>
           )}
+
+          {claimPanelState === "claim_form" && (
+            <ClaimSubmitForm reportId={report.id} />
+          )}
+
+          {claimPanelState === "login_prompt" && (
+            <Card className="space-y-3 p-5">
+              <h2 className="text-base font-bold text-navy">Is this yours?</h2>
+              <p className="text-xs text-muted">
+                Sign in with your CampusFind account to submit private proof of
+                ownership to the finder.
+              </p>
+              <Button
+                href={`/login?next=${encodeURIComponent(`/reports/${report.id}`)}`}
+                variant="primary"
+                size="sm"
+                className="w-full"
+              >
+                Sign in to claim this item
+              </Button>
+            </Card>
+          )}
+
+          {viewerContext.ownClaim && (
+            <ClaimStatusCard
+              claim={viewerContext.ownClaim}
+              handoverMethodLabel={handoverLabel}
+              reportResolved={report.status === "resolved"}
+            />
+          )}
+
+          {showFlagForm && (
+            <FlagReportForm
+              reportId={report.id}
+              alreadyFlagged={viewerContext.hasFlagged}
+            />
+          )}
         </div>
       </div>
+
+      {viewerContext.isOwner && report.type === "found" && (
+        <OwnerClaimsPanel
+          reportId={report.id}
+          reportStatus={report.status}
+          claims={viewerContext.ownedReportClaims}
+          hasAcceptedClaim={viewerContext.hasAcceptedClaim}
+        />
+      )}
 
       {ownerPrivateDetails && (
         <Card className="space-y-4 border-navy/20 bg-surface p-6">
