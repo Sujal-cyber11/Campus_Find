@@ -6,10 +6,14 @@ const {
   requireActiveUserMock,
   consumeRateLimitMock,
   createSupabaseServerClientMock,
+  createNotificationMock,
+  insertServerNotificationsMock,
 } = vi.hoisted(() => ({
   requireActiveUserMock: vi.fn(),
   consumeRateLimitMock: vi.fn(),
   createSupabaseServerClientMock: vi.fn(),
+  createNotificationMock: vi.fn(),
+  insertServerNotificationsMock: vi.fn(),
 }));
 
 vi.mock("@/lib/auth/session", () => ({
@@ -22,6 +26,11 @@ vi.mock("@/lib/rate-limit/limiter", () => ({
 
 vi.mock("@/lib/supabase/server", () => ({
   createSupabaseServerClient: createSupabaseServerClientMock,
+}));
+
+vi.mock("@/lib/notifications/service", () => ({
+  createNotification: createNotificationMock,
+  insertServerNotifications: insertServerNotificationsMock,
 }));
 
 vi.mock("next/cache", () => ({
@@ -571,5 +580,322 @@ describe("claim and flag actions reject unauthenticated, rate-limited, invalid, 
     const selfFlag = await flagReportAction({}, flagFd);
     expect(selfFlag.ok).toBe(false);
     expect(selfFlag.error).toContain("own report");
+  });
+});
+
+describe("claims and flag actions success paths", () => {
+  const FINDER_ID = VALID_UUID_A;
+  const CLAIMANT_ID = "99999999-9999-4999-8999-999999999999";
+  const OTHER_CLAIMANT_ID = "88888888-8888-4888-8888-888888888888";
+  const REPORT_ID = VALID_UUID_B;
+  const CLAIM_ID = "77777777-7777-4777-8777-777777777777";
+  const AUTO_REJECTED_CLAIM_ID = "66666666-6666-4666-8666-666666666666";
+
+  beforeEach(() => {
+    requireActiveUserMock.mockReset();
+    consumeRateLimitMock.mockReset();
+    createSupabaseServerClientMock.mockReset();
+    createNotificationMock.mockReset();
+    insertServerNotificationsMock.mockReset();
+    consumeRateLimitMock.mockResolvedValue({
+      allowed: true,
+      remaining: 10,
+      resetAt: "",
+    });
+  });
+
+  it("submits a valid claim and notifies the finder without exposing evidence", async () => {
+    requireActiveUserMock.mockResolvedValue({
+      id: CLAIMANT_ID,
+      email: "claimant@example.com",
+      displayName: "Claimant",
+      role: "user",
+      accountStatus: "active",
+    });
+
+    const insertClaimMock = vi.fn().mockResolvedValue({ error: null });
+    createSupabaseServerClientMock.mockResolvedValue({
+      from: (table: string) =>
+        table === "reports"
+          ? {
+              select: () => ({
+                eq: () => ({
+                  maybeSingle: async () => ({
+                    data: {
+                      id: REPORT_ID,
+                      user_id: FINDER_ID,
+                      type: "found",
+                      status: "active",
+                      title: "Silver laptop charger",
+                    },
+                    error: null,
+                  }),
+                }),
+              }),
+            }
+          : { insert: insertClaimMock },
+    });
+
+    const fd = new FormData();
+    fd.set("report_id", REPORT_ID);
+    fd.set("evidence_text", "Serial sticker ends with 492 and frayed tip.");
+    const res = await submitClaimAction({}, fd);
+
+    expect(res.ok).toBe(true);
+    expect(insertClaimMock).toHaveBeenCalledWith({
+      report_id: REPORT_ID,
+      claimant_id: CLAIMANT_ID,
+      evidence_text: "Serial sticker ends with 492 and frayed tip.",
+    });
+    expect(createNotificationMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: FINDER_ID,
+        kind: "claim_received",
+        linkPath: `/reports/${REPORT_ID}`,
+      }),
+    );
+  });
+
+  it("handles reviewClaimAction accept (with auto-rejected notifications) and reject cleanly", async () => {
+    requireActiveUserMock.mockResolvedValue({
+      id: FINDER_ID,
+      email: "finder@example.com",
+      displayName: "Finder",
+      role: "user",
+      accountStatus: "active",
+    });
+
+    const rpcMock = vi.fn().mockResolvedValue({
+      data: [{ rejected_claim_ids: [AUTO_REJECTED_CLAIM_ID] }],
+      error: null,
+    });
+
+    createSupabaseServerClientMock.mockResolvedValue({
+      from: (table: string) => {
+        if (table === "claims") {
+          return {
+            select: () => ({
+              eq: () => ({
+                maybeSingle: async () => ({
+                  data: {
+                    id: CLAIM_ID,
+                    report_id: REPORT_ID,
+                    claimant_id: CLAIMANT_ID,
+                    status: "pending",
+                  },
+                  error: null,
+                }),
+              }),
+              in: async () => ({
+                data: [
+                  {
+                    id: AUTO_REJECTED_CLAIM_ID,
+                    claimant_id: OTHER_CLAIMANT_ID,
+                  },
+                ],
+                error: null,
+              }),
+            }),
+          };
+        }
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: {
+                  id: REPORT_ID,
+                  user_id: FINDER_ID,
+                  title: "Silver laptop charger",
+                },
+                error: null,
+              }),
+            }),
+          }),
+        };
+      },
+      rpc: rpcMock,
+    });
+
+    const acceptFd = new FormData();
+    acceptFd.set("claim_id", CLAIM_ID);
+    acceptFd.set("decision", "accepted");
+    acceptFd.set("reviewer_note", "See you near Block 2.");
+
+    const acceptRes = await reviewClaimAction({}, acceptFd);
+    expect(acceptRes.ok).toBe(true);
+    expect(rpcMock).toHaveBeenCalledWith("review_claim_by_owner", {
+      p_claim_id: CLAIM_ID,
+      p_decision: "accepted",
+      p_reviewer_note: "See you near Block 2.",
+    });
+    expect(insertServerNotificationsMock).toHaveBeenCalledTimes(1);
+    const sentAcceptBatch = insertServerNotificationsMock.mock.calls[0]?.[0] as Array<{
+      user_id: string;
+      kind: string;
+    }>;
+    expect(sentAcceptBatch).toHaveLength(2);
+    expect(sentAcceptBatch[0]).toMatchObject({
+      user_id: CLAIMANT_ID,
+      kind: "claim_accepted",
+    });
+    expect(sentAcceptBatch[1]).toMatchObject({
+      user_id: OTHER_CLAIMANT_ID,
+      kind: "claim_rejected",
+    });
+
+    insertServerNotificationsMock.mockClear();
+    rpcMock.mockResolvedValueOnce({ data: [{ rejected_claim_ids: [] }], error: null });
+
+    const rejectFd = new FormData();
+    rejectFd.set("claim_id", CLAIM_ID);
+    rejectFd.set("decision", "rejected");
+
+    const rejectRes = await reviewClaimAction({}, rejectFd);
+    expect(rejectRes.ok).toBe(true);
+    expect(rpcMock).toHaveBeenLastCalledWith("review_claim_by_owner", {
+      p_claim_id: CLAIM_ID,
+      p_decision: "rejected",
+      p_reviewer_note: null,
+    });
+    const sentRejectBatch = insertServerNotificationsMock.mock.calls[0]?.[0] as Array<{
+      user_id: string;
+      kind: string;
+    }>;
+    expect(sentRejectBatch).toHaveLength(1);
+    expect(sentRejectBatch[0]).toMatchObject({
+      user_id: CLAIMANT_ID,
+      kind: "claim_rejected",
+    });
+  });
+
+  it("withdraws pending claim via RPC and resolves accepted report with handover confirmation", async () => {
+    requireActiveUserMock.mockResolvedValue({
+      id: CLAIMANT_ID,
+      email: "claimant@example.com",
+      displayName: "Claimant",
+      role: "user",
+      accountStatus: "active",
+    });
+
+    const withdrawRpc = vi.fn().mockResolvedValue({ error: null });
+    createSupabaseServerClientMock.mockResolvedValueOnce({
+      from: () => ({
+        select: () => ({
+          eq: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: CLAIM_ID, report_id: REPORT_ID, claimant_id: CLAIMANT_ID },
+                error: null,
+              }),
+            }),
+          }),
+        }),
+      }),
+      rpc: withdrawRpc,
+    });
+
+    const withdrawFd = new FormData();
+    withdrawFd.set("claim_id", CLAIM_ID);
+    const withdrawRes = await withdrawClaimAction({}, withdrawFd);
+    expect(withdrawRes.ok).toBe(true);
+    expect(withdrawRpc).toHaveBeenCalledWith("withdraw_claim_by_claimant", {
+      p_claim_id: CLAIM_ID,
+    });
+
+    requireActiveUserMock.mockResolvedValue({
+      id: FINDER_ID,
+      email: "finder@example.com",
+      displayName: "Finder",
+      role: "user",
+      accountStatus: "active",
+    });
+    const resolveRpc = vi.fn().mockResolvedValue({ error: null });
+    createSupabaseServerClientMock.mockResolvedValueOnce({
+      from: (table: string) =>
+        table === "reports"
+          ? {
+              select: () => ({
+                eq: () => ({
+                  maybeSingle: async () => ({
+                    data: {
+                      id: REPORT_ID,
+                      user_id: FINDER_ID,
+                      title: "Silver laptop charger",
+                      status: "claim_pending",
+                    },
+                    error: null,
+                  }),
+                }),
+              }),
+            }
+          : {
+              select: () => ({
+                eq: () => ({
+                  eq: () => ({
+                    maybeSingle: async () => ({
+                      data: { id: CLAIM_ID, claimant_id: CLAIMANT_ID },
+                      error: null,
+                    }),
+                  }),
+                }),
+              }),
+            },
+      rpc: resolveRpc,
+    });
+
+    const resolveFd = new FormData();
+    resolveFd.set("report_id", REPORT_ID);
+    const resolveRes = await resolveReportAction({}, resolveFd);
+    expect(resolveRes.ok).toBe(true);
+    expect(resolveRpc).toHaveBeenCalledWith("resolve_report_by_owner", {
+      p_report_id: REPORT_ID,
+    });
+    expect(createNotificationMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: CLAIMANT_ID,
+        title: "Handover confirmed",
+      }),
+    );
+  });
+
+  it("submits valid flagReportAction cleanly for a signed-in non-owner", async () => {
+    requireActiveUserMock.mockResolvedValue({
+      id: CLAIMANT_ID,
+      email: "claimant@example.com",
+      displayName: "Claimant",
+      role: "user",
+      accountStatus: "active",
+    });
+
+    const insertFlagMock = vi.fn().mockResolvedValue({ error: null });
+    createSupabaseServerClientMock.mockResolvedValueOnce({
+      from: (table: string) =>
+        table === "reports"
+          ? {
+              select: () => ({
+                eq: () => ({
+                  maybeSingle: async () => ({
+                    data: { id: REPORT_ID, user_id: FINDER_ID },
+                    error: null,
+                  }),
+                }),
+              }),
+            }
+          : { insert: insertFlagMock },
+    });
+
+    const flagFd = new FormData();
+    flagFd.set("report_id", REPORT_ID);
+    flagFd.set("reason", "personal_info");
+    flagFd.set("details", "Phone number visible in public description.");
+
+    const res = await flagReportAction({}, flagFd);
+    expect(res.ok).toBe(true);
+    expect(insertFlagMock).toHaveBeenCalledWith({
+      report_id: REPORT_ID,
+      reporter_id: CLAIMANT_ID,
+      reason: "personal_info",
+      details: "Phone number visible in public description.",
+    });
   });
 });
