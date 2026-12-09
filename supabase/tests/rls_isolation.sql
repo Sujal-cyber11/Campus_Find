@@ -5,26 +5,27 @@ BEGIN;
 
 DO $$
 DECLARE
-  v_user_a uuid := '11111111-1111-4111-8111-111111111111';
-  v_user_b uuid := '22222222-2222-4222-8222-222222222222';
-  v_admin  uuid := '33333333-3333-4333-8333-333333333333';
+  v_user_a        uuid := '11111111-1111-4111-8111-111111111111';
+  v_user_b        uuid := '22222222-2222-4222-8222-222222222222';
+  v_admin         uuid := '33333333-3333-4333-8333-333333333333';
+  v_throttle_user uuid := '44444444-4444-4444-8444-444444444444';
 
-  v_found_a uuid;
-  v_lost_a  uuid;
-  v_rejected_a uuid;
-  v_expired_a  uuid;
-  v_old_a      uuid;
-  v_claim_b uuid;
+  v_found_a     uuid;
+  v_lost_a      uuid;
+  v_rejected_a  uuid;
+  v_expired_a   uuid;
+  v_old_a       uuid;
+  v_found_admin uuid;
+  v_claim_b     uuid;
   v_claim_admin uuid;
-  v_flag_b uuid;
 
-  v_cnt integer;
+  v_cnt     integer;
   v_blocked boolean;
-  v_status text;
-  v_snap text;
-  v_i integer;
+  v_status  text;
+  v_snap    text;
+  v_i       integer;
 BEGIN
-  -- Setup: create 2 ordinary users and 1 admin in auth.users (triggers handle_new_user)
+  -- Setup: create 3 ordinary users and 1 admin in auth.users (triggers handle_new_user)
   INSERT INTO auth.users (
     id, instance_id, aud, role, email, encrypted_password, email_confirmed_at,
     raw_app_meta_data, raw_user_meta_data, created_at, updated_at
@@ -41,36 +42,64 @@ BEGIN
     (v_admin, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
      'test-admin@example.invalid', '', pg_catalog.now(),
      '{"provider":"email","providers":["email"]}'::jsonb, '{"display_name":"Test Admin"}'::jsonb,
+     pg_catalog.now(), pg_catalog.now()),
+    (v_throttle_user, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
+     'test-throttle@example.invalid', '', pg_catalog.now(),
+     '{"provider":"email","providers":["email"]}'::jsonb, '{"display_name":"Test Throttle User"}'::jsonb,
      pg_catalog.now(), pg_catalog.now());
 
+  -- Promote v_admin via direct SQL (the only permitted admin-promotion path)
   UPDATE public.profiles SET role = 'admin' WHERE id = v_admin;
 
-  -- Seed fixture reports owned by user_a (using superuser role for controlled timestamps/statuses)
-  INSERT INTO public.reports (user_id, type, category, title, description, location_code, incident_date, status, public_photo_path)
-  VALUES (v_user_a, 'found', 'electronics', 'Found Silver Calculator', 'Found a scientific calculator near lab desk.', 'computer_labs', current_date, 'active', v_user_a::text || '/r1/photo.jpg')
+  -- Seed User A's fixture reports through the real authenticated insert path (5 total, under 10/hr limit)
+  SET LOCAL ROLE authenticated;
+  PERFORM pg_catalog.set_config('request.jwt.claims', pg_catalog.json_build_object('sub', v_user_a, 'role', 'authenticated')::text, true);
+
+  INSERT INTO public.reports (user_id, type, category, title, description, location_code, incident_date, public_photo_path)
+  VALUES (v_user_a, 'found', 'electronics', 'Found Silver Calculator', 'Found a scientific calculator near lab desk.', 'computer_labs', current_date, v_user_a::text || '/r1/photo.jpg')
   RETURNING id INTO v_found_a;
 
   INSERT INTO public.report_private_details (report_id, private_notes, handover_note)
   VALUES (v_found_a, 'Sticker on back says CSE', 'Collect from Block 2 room 204 between 1 and 2 PM.');
 
-  INSERT INTO public.reports (user_id, type, category, title, description, location_code, incident_date, status)
-  VALUES
-    (v_user_a, 'lost', 'keys', 'Lost Brass Key', 'Lost single brass locker key near parking gate.', 'parking_area', current_date, 'active')
+  INSERT INTO public.reports (user_id, type, category, title, description, location_code, incident_date)
+  VALUES (v_user_a, 'lost', 'keys', 'Lost Brass Key', 'Lost single brass locker key near parking gate.', 'parking_area', current_date)
   RETURNING id INTO v_lost_a;
 
-  INSERT INTO public.reports (user_id, type, category, title, description, location_code, incident_date, status)
-  VALUES (v_user_a, 'lost', 'other', 'Rejected Test Report', 'Spam report marked rejected for visibility test.', 'canteen', current_date, 'rejected')
+  INSERT INTO public.reports (user_id, type, category, title, description, location_code, incident_date)
+  VALUES (v_user_a, 'lost', 'other', 'Rejected Test Report', 'Spam report marked rejected for visibility test.', 'canteen', current_date)
   RETURNING id INTO v_rejected_a;
 
-  INSERT INTO public.reports (user_id, type, category, title, description, location_code, incident_date, status)
-  VALUES (v_user_a, 'lost', 'other', 'Expired Test Report', 'Old report marked expired for visibility test.', 'canteen', current_date, 'expired')
+  INSERT INTO public.reports (user_id, type, category, title, description, location_code, incident_date)
+  VALUES (v_user_a, 'lost', 'other', 'Expired Test Report', 'Old report marked expired for visibility test.', 'canteen', current_date)
   RETURNING id INTO v_expired_a;
 
-  INSERT INTO public.reports (user_id, type, category, title, description, location_code, incident_date, status, created_at)
-  VALUES (v_user_a, 'lost', 'other', 'Aged Active Report', 'Active report older than 60 days should be hidden.', 'canteen', current_date - 65, 'active', pg_catalog.now() - interval '61 days')
+  -- Reject v_rejected_a through the real admin moderation RPC
+  PERFORM pg_catalog.set_config('request.jwt.claims', pg_catalog.json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+  PERFORM public.admin_moderate_report(v_rejected_a, 'rejected', 'Test rejected fixture');
+
+  -- Backdate v_expired_a as postgres, then transition it to 'expired' via expire_stale_reports()
+  RESET ROLE;
+  UPDATE public.reports
+  SET created_at = pg_catalog.now() - interval '62 days'
+  WHERE id = v_expired_a;
+
+  SET LOCAL ROLE authenticated;
+  PERFORM pg_catalog.set_config('request.jwt.claims', pg_catalog.json_build_object('sub', v_user_a, 'role', 'authenticated')::text, true);
+  PERFORM public.expire_stale_reports();
+
+  -- Insert v_old_a normally as 'active', then backdate created_at (>60 days) as postgres while keeping status = 'active'
+  INSERT INTO public.reports (user_id, type, category, title, description, location_code, incident_date)
+  VALUES (v_user_a, 'lost', 'other', 'Aged Active Report', 'Active report older than 60 days should be hidden.', 'canteen', current_date - 65)
   RETURNING id INTO v_old_a;
 
-  -- Seed match & notification to verify anon cannot read them
+  RESET ROLE;
+  -- Note: no trigger blocks created_at updates; reset role so owner RLS does not filter and timestamp backdates cleanly.
+  UPDATE public.reports
+  SET created_at = pg_catalog.now() - interval '61 days'
+  WHERE id = v_old_a;
+
+  -- Seed match & notification (server-only inserts; postgres role simulates service_role setup)
   INSERT INTO public.matches (lost_report_id, found_report_id, score, confidence, signal_breakdown)
   VALUES (v_lost_a, v_found_a, 65, 'possible', '{"category":0}'::jsonb);
 
@@ -238,7 +267,7 @@ BEGIN
   END;
   IF NOT v_blocked THEN
     RAISE EXCEPTION 'FAIL: user_a updated own account_status';
-  END IF;
+  END;
 
   v_blocked := false;
   BEGIN
@@ -289,18 +318,19 @@ BEGIN
   RAISE NOTICE 'PASS: invalid user_id, status != active, and foreign photo path inserts blocked';
 
   -- ============================================================================
-  -- CHECK 8: Hourly DB insert throttle blocks 11th report insert in 1 hour
+  -- CHECK 8: Hourly DB insert throttle blocks 11th report insert in 1 hour (fresh user)
   -- ============================================================================
-  -- Note: setup already inserted 5 fixture reports for user_a; inserts 6..10 must succeed, 11th must fail.
-  FOR v_i IN 6..10 LOOP
+  PERFORM pg_catalog.set_config('request.jwt.claims', pg_catalog.json_build_object('sub', v_throttle_user, 'role', 'authenticated')::text, true);
+
+  FOR v_i IN 1..10 LOOP
     INSERT INTO public.reports (user_id, type, category, title, description, location_code, incident_date)
-    VALUES (v_user_a, 'lost', 'keys', 'Throttle Item ' || v_i, 'Testing hourly report insert cap number ' || v_i, 'canteen', current_date);
+    VALUES (v_throttle_user, 'lost', 'keys', 'Throttle Item ' || v_i, 'Testing hourly report insert cap number ' || v_i, 'canteen', current_date);
   END LOOP;
 
   v_blocked := false;
   BEGIN
     INSERT INTO public.reports (user_id, type, category, title, description, location_code, incident_date)
-    VALUES (v_user_a, 'lost', 'keys', 'Throttle Item 11', 'This 11th insert within one hour must fail.', 'canteen', current_date);
+    VALUES (v_throttle_user, 'lost', 'keys', 'Throttle Item 11', 'This 11th insert within one hour must fail.', 'canteen', current_date);
   EXCEPTION WHEN SQLSTATE 'P0001' THEN
     v_blocked := true;
   END;
@@ -322,7 +352,7 @@ BEGIN
   VALUES (v_found_a, v_admin, 'Second claimant test evidence string with details.')
   RETURNING id INTO v_claim_admin;
 
-  -- Claimant B cannot see admin_u's claim on same report
+  -- Claimant B cannot see admin's claim on same report
   PERFORM pg_catalog.set_config('request.jwt.claims', pg_catalog.json_build_object('sub', v_user_b, 'role', 'authenticated')::text, true);
   SELECT pg_catalog.count(*) INTO v_cnt FROM public.claims WHERE id = v_claim_admin;
   IF v_cnt <> 0 THEN
@@ -414,6 +444,11 @@ BEGIN
   PERFORM pg_catalog.set_config('request.jwt.claims', pg_catalog.json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   PERFORM public.admin_set_account_status(v_user_b, 'suspended', 'Test suspension');
 
+  -- Create a found report as active admin so suspended user_b has an eligible target for the claim check
+  INSERT INTO public.reports (user_id, type, category, title, description, location_code, incident_date)
+  VALUES (v_admin, 'found', 'books_notes', 'Found Admin Book', 'Found textbook left near auditorium.', 'auditorium', current_date)
+  RETURNING id INTO v_found_admin;
+
   PERFORM pg_catalog.set_config('request.jwt.claims', pg_catalog.json_build_object('sub', v_user_b, 'role', 'authenticated')::text, true);
 
   v_blocked := false;
@@ -438,19 +473,10 @@ BEGIN
     RAISE EXCEPTION 'FAIL: suspended user inserted flag';
   END IF;
 
-  -- Also verify suspended user cannot insert claim on another found report
-  RESET ROLE;
-  INSERT INTO public.reports (user_id, type, category, title, description, location_code, incident_date)
-  VALUES (v_admin, 'found', 'books_notes', 'Found Admin Book', 'Found textbook left near auditorium.', 'auditorium', current_date)
-  RETURNING id INTO v_flag_b;
-
-  SET LOCAL ROLE authenticated;
-  PERFORM pg_catalog.set_config('request.jwt.claims', pg_catalog.json_build_object('sub', v_user_b, 'role', 'authenticated')::text, true);
-
   v_blocked := false;
   BEGIN
     INSERT INTO public.claims (report_id, claimant_id, evidence_text)
-    VALUES (v_flag_b, v_user_b, 'Suspended user must not be able to submit claims.');
+    VALUES (v_found_admin, v_user_b, 'Suspended user must not be able to submit claims.');
   EXCEPTION WHEN insufficient_privilege THEN
     v_blocked := true;
   END;
