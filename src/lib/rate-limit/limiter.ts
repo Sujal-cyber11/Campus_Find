@@ -39,7 +39,17 @@ export async function consumeRateLimit(
   let admin;
   try {
     admin = createSupabaseAdminClient();
-  } catch {
+  } catch (err) {
+    const safeReason =
+      err instanceof Error && err.message.startsWith("Missing or invalid ")
+        ? err.message
+        : err instanceof Error
+          ? err.name
+          : "unknown";
+    console.error(
+      "[rate-limit:init]",
+      JSON.stringify({ stage: "admin_client_init", reason: safeReason }),
+    );
     throw new RateLimitUnavailableError();
   }
 
@@ -50,6 +60,16 @@ export async function consumeRateLimit(
   });
 
   if (error || !Array.isArray(data) || data.length === 0) {
+    console.error(
+      "[rate-limit:rpc]",
+      JSON.stringify({
+        stage: "rpc",
+        code: error?.code ?? null,
+        hasData: Boolean(data),
+        isArray: Array.isArray(data),
+        length: Array.isArray(data) ? data.length : null,
+      }),
+    );
     throw new RateLimitUnavailableError();
   }
 
@@ -64,6 +84,15 @@ export async function consumeRateLimit(
     typeof row.remaining !== "number" ||
     typeof row.reset_at !== "string"
   ) {
+    console.error(
+      "[rate-limit:shape]",
+      JSON.stringify({
+        stage: "shape",
+        allowedType: typeof row.allowed,
+        remainingType: typeof row.remaining,
+        resetAtType: typeof row.reset_at,
+      }),
+    );
     throw new RateLimitUnavailableError();
   }
 
