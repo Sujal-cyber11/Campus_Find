@@ -327,3 +327,249 @@ describe("claim and flag actions fail closed when rate limiter errors", () => {
     expect(createSupabaseServerClientMock).not.toHaveBeenCalled();
   });
 });
+
+describe("claim and flag actions reject unauthenticated, rate-limited, invalid, and RPC error paths", () => {
+  beforeEach(() => {
+    requireActiveUserMock.mockReset();
+    consumeRateLimitMock.mockReset();
+    createSupabaseServerClientMock.mockReset();
+  });
+
+  it("rejects unauthenticated users across all five claim and flag actions", async () => {
+    requireActiveUserMock.mockRejectedValue(new Error("NEXT_REDIRECT:/login"));
+
+    const emptyFd = new FormData();
+    await expect(submitClaimAction({}, emptyFd)).rejects.toThrow("NEXT_REDIRECT:/login");
+    await expect(reviewClaimAction({}, emptyFd)).rejects.toThrow("NEXT_REDIRECT:/login");
+    await expect(withdrawClaimAction({}, emptyFd)).rejects.toThrow("NEXT_REDIRECT:/login");
+    await expect(resolveReportAction({}, emptyFd)).rejects.toThrow("NEXT_REDIRECT:/login");
+    await expect(flagReportAction({}, emptyFd)).rejects.toThrow("NEXT_REDIRECT:/login");
+    expect(consumeRateLimitMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects invalid Zod inputs without calling rate limiter or Supabase", async () => {
+    requireActiveUserMock.mockResolvedValue({
+      id: VALID_UUID_A,
+      email: "user@example.com",
+      displayName: "User",
+      role: "user",
+      accountStatus: "active",
+    });
+
+    const badSubmit = new FormData();
+    badSubmit.set("report_id", "not-a-uuid");
+    badSubmit.set("evidence_text", "short");
+    const res1 = await submitClaimAction({}, badSubmit);
+    expect(res1.ok).toBe(false);
+    expect(res1.fieldErrors?.evidence_text).toBeTruthy();
+
+    const badReview = new FormData();
+    badReview.set("claim_id", VALID_UUID_B);
+    badReview.set("decision", "maybe");
+    expect((await reviewClaimAction({}, badReview)).ok).toBe(false);
+
+    const badWithdraw = new FormData();
+    badWithdraw.set("claim_id", "bad-uuid");
+    expect((await withdrawClaimAction({}, badWithdraw)).ok).toBe(false);
+
+    const badResolve = new FormData();
+    badResolve.set("report_id", "bad-uuid");
+    expect((await resolveReportAction({}, badResolve)).ok).toBe(false);
+
+    const badFlag = new FormData();
+    badFlag.set("report_id", VALID_UUID_B);
+    badFlag.set("reason", "not_valid");
+    expect((await flagReportAction({}, badFlag)).ok).toBe(false);
+
+    expect(consumeRateLimitMock).not.toHaveBeenCalled();
+    expect(createSupabaseServerClientMock).not.toHaveBeenCalled();
+  });
+
+  it("returns friendly limit messages when consumeRateLimit returns allowed=false", async () => {
+    requireActiveUserMock.mockResolvedValue({
+      id: VALID_UUID_A,
+      email: "user@example.com",
+      displayName: "User",
+      role: "user",
+      accountStatus: "active",
+    });
+    consumeRateLimitMock.mockResolvedValue({ allowed: false, remaining: 0, resetAt: "" });
+
+    const submitFd = new FormData();
+    submitFd.set("report_id", VALID_UUID_B);
+    submitFd.set("evidence_text", "Specific serial sticker under battery cover");
+    expect((await submitClaimAction({}, submitFd)).error).toContain("hourly limit");
+
+    const reviewFd = new FormData();
+    reviewFd.set("claim_id", VALID_UUID_B);
+    reviewFd.set("decision", "rejected");
+    expect((await reviewClaimAction({}, reviewFd)).error).toContain("hourly review limit");
+
+    const withdrawFd = new FormData();
+    withdrawFd.set("claim_id", VALID_UUID_B);
+    expect((await withdrawClaimAction({}, withdrawFd)).error).toContain("Too many claim updates");
+
+    const resolveFd = new FormData();
+    resolveFd.set("report_id", VALID_UUID_B);
+    expect((await resolveReportAction({}, resolveFd)).error).toContain("Too many review actions");
+
+    const flagFd = new FormData();
+    flagFd.set("report_id", VALID_UUID_B);
+    flagFd.set("reason", "spam");
+    expect((await flagReportAction({}, flagFd)).error).toContain("hourly limit");
+
+    expect(createSupabaseServerClientMock).not.toHaveBeenCalled();
+  });
+
+  it("handles duplicate inserts, self-actions, missing accepted claims, and RPC errors cleanly", async () => {
+    requireActiveUserMock.mockResolvedValue({
+      id: VALID_UUID_A,
+      email: "user@example.com",
+      displayName: "User",
+      role: "user",
+      accountStatus: "active",
+    });
+    consumeRateLimitMock.mockResolvedValue({ allowed: true, remaining: 5, resetAt: "" });
+
+    // 1. submitClaimAction duplicate 23505
+    createSupabaseServerClientMock.mockResolvedValue({
+      from: (table: string) => {
+        if (table === "reports") {
+          return {
+            select: () => ({
+              eq: () => ({
+                maybeSingle: async () => ({
+                  data: {
+                    id: VALID_UUID_B,
+                    user_id: "99999999-9999-4999-8999-999999999999",
+                    type: "found",
+                    status: "active",
+                    title: "Found keys",
+                  },
+                  error: null,
+                }),
+              }),
+            }),
+          };
+        }
+        return {
+          insert: async () => ({ error: { code: "23505", message: "duplicate key" } }),
+        };
+      },
+    });
+    const dupFd = new FormData();
+    dupFd.set("report_id", VALID_UUID_B);
+    dupFd.set("evidence_text", "Distinctive sticker on the key ring tag");
+    const dupRes = await submitClaimAction({}, dupFd);
+    expect(dupRes.ok).toBe(false);
+    expect(dupRes.error).toContain("already submitted");
+
+    // 2. reviewClaimAction RPC failure
+    createSupabaseServerClientMock.mockResolvedValue({
+      from: (table: string) => {
+        if (table === "claims") {
+          return {
+            select: () => ({
+              eq: () => ({
+                maybeSingle: async () => ({
+                  data: {
+                    id: VALID_UUID_B,
+                    report_id: VALID_UUID_B,
+                    claimant_id: "99999999-9999-4999-8999-999999999999",
+                    status: "pending",
+                  },
+                  error: null,
+                }),
+              }),
+            }),
+          };
+        }
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: VALID_UUID_B, user_id: VALID_UUID_A, title: "Found keys" },
+                error: null,
+              }),
+            }),
+          }),
+        };
+      },
+      rpc: async () => ({ data: null, error: { code: "P0001", message: "not pending" } }),
+    });
+    const revFd = new FormData();
+    revFd.set("claim_id", VALID_UUID_B);
+    revFd.set("decision", "accepted");
+    expect((await reviewClaimAction({}, revFd)).ok).toBe(false);
+
+    // 3. withdrawClaimAction RPC failure
+    createSupabaseServerClientMock.mockResolvedValue({
+      from: () => ({
+        select: () => ({
+          eq: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({ data: { id: VALID_UUID_B, report_id: VALID_UUID_B } }),
+            }),
+          }),
+        }),
+      }),
+      rpc: async () => ({ error: { code: "P0001", message: "cannot withdraw" } }),
+    });
+    const wdFd = new FormData();
+    wdFd.set("claim_id", VALID_UUID_B);
+    expect((await withdrawClaimAction({}, wdFd)).ok).toBe(false);
+
+    // 4. resolveReportAction rejects when no accepted claim exists
+    createSupabaseServerClientMock.mockResolvedValue({
+      from: (table: string) => {
+        if (table === "reports") {
+          return {
+            select: () => ({
+              eq: () => ({
+                maybeSingle: async () => ({
+                  data: { id: VALID_UUID_B, user_id: VALID_UUID_A, title: "Keys", status: "active" },
+                  error: null,
+                }),
+              }),
+            }),
+          };
+        }
+        return {
+          select: () => ({
+            eq: () => ({
+              eq: () => ({
+                maybeSingle: async () => ({ data: null, error: null }),
+              }),
+            }),
+          }),
+        };
+      },
+      rpc: vi.fn(),
+    });
+    const resFd = new FormData();
+    resFd.set("report_id", VALID_UUID_B);
+    const resolveNoAccept = await resolveReportAction({}, resFd);
+    expect(resolveNoAccept.ok).toBe(false);
+    expect(resolveNoAccept.error).toContain("Accept a verified ownership claim");
+
+    // 5. flagReportAction blocks flagging own report
+    createSupabaseServerClientMock.mockResolvedValue({
+      from: () => ({
+        select: () => ({
+          eq: () => ({
+            maybeSingle: async () => ({
+              data: { id: VALID_UUID_B, user_id: VALID_UUID_A },
+              error: null,
+            }),
+          }),
+        }),
+      }),
+    });
+    const flagFd = new FormData();
+    flagFd.set("report_id", VALID_UUID_B);
+    flagFd.set("reason", "spam");
+    const selfFlag = await flagReportAction({}, flagFd);
+    expect(selfFlag.ok).toBe(false);
+    expect(selfFlag.error).toContain("own report");
+  });
+});

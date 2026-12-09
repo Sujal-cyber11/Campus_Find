@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Suspense } from "react";
 import { Alert } from "@/components/ui/alert";
-import { Badge, type BadgeVariant } from "@/components/ui/badge";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Container } from "@/components/ui/container";
@@ -10,7 +10,11 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { logoutAction } from "@/lib/auth/actions";
 import { requireActiveUser } from "@/lib/auth/session";
-import { getUserDashboardClaims, type ClaimStatus } from "@/lib/claims/queries";
+import {
+  getClaimStatusBadgeVariant,
+  getClaimStatusLabel,
+} from "@/lib/claims/presentation";
+import { getUserDashboardClaims } from "@/lib/claims/queries";
 import { getStatusLabel } from "@/lib/reports/constants";
 import { getUserDashboardReports } from "@/lib/reports/queries";
 import { formatDateLabel } from "@/lib/utils";
@@ -19,32 +23,6 @@ export const metadata: Metadata = {
   title: "Dashboard",
   description: "View your submitted reports and ownership claims on CampusFind.",
 };
-
-function getClaimBadgeVariant(status: ClaimStatus): BadgeVariant {
-  switch (status) {
-    case "accepted":
-      return "active";
-    case "rejected":
-      return "rejected";
-    case "withdrawn":
-      return "neutral";
-    case "pending":
-      return "pending";
-  }
-}
-
-function getClaimStatusLabel(status: ClaimStatus): string {
-  switch (status) {
-    case "accepted":
-      return "Accepted";
-    case "rejected":
-      return "Not accepted";
-    case "withdrawn":
-      return "Withdrawn";
-    case "pending":
-      return "Pending";
-  }
-}
 
 async function DashboardContent() {
   const user = await requireActiveUser();
@@ -186,7 +164,7 @@ async function DashboardContent() {
                 >
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <Badge variant={getClaimBadgeVariant(claim.status)}>
+                      <Badge variant={getClaimStatusBadgeVariant(claim.status)}>
                         {getClaimStatusLabel(claim.status)}
                       </Badge>
                       <span className="text-xs text-muted">

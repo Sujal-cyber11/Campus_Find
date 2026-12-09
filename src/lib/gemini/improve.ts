@@ -12,6 +12,9 @@ import {
 import { getCategoryLabel, type ReportCategory } from "@/lib/reports/constants";
 
 export const IMPROVE_TIMEOUT_MS = 6000;
+const IMPROVE_MAX_OUTPUT_TOKENS = 450;
+const IMPROVE_MAX_TITLE_LENGTH = 100;
+const IMPROVE_MAX_DESCRIPTION_LENGTH = 1000;
 
 export interface ImproveDescriptionInput {
   category: ReportCategory;
@@ -29,8 +32,8 @@ export async function improveDescription(
 
   const promptContent = [
     `Item category: ${categoryLabel}`,
-    wrapUserData("Title", input.title, 100),
-    wrapUserData("Description", input.description, 1000),
+    wrapUserData("Title", input.title, IMPROVE_MAX_TITLE_LENGTH),
+    wrapUserData("Description", input.description, IMPROVE_MAX_DESCRIPTION_LENGTH),
     "Return improved JSON using only facts explicitly stated in the user data above.",
   ].join("\n\n");
 
@@ -38,7 +41,7 @@ export async function improveDescription(
     contents: promptContent,
     systemInstruction: IMPROVE_DESCRIPTION_SYSTEM_INSTRUCTION,
     timeoutMs: IMPROVE_TIMEOUT_MS,
-    maxOutputTokens: 450,
+    maxOutputTokens: IMPROVE_MAX_OUTPUT_TOKENS,
     responseJsonSchema: IMPROVE_RESPONSE_JSON_SCHEMA,
     parseOutput: parseImproveJson,
   });

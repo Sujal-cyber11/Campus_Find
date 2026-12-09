@@ -20,6 +20,8 @@ export const MATCHING_MAX_CANDIDATES = 50;
 export const MATCHING_GEMINI_TOP_K = 5;
 export const MATCHING_GEMINI_MIN_DET_SCORE = 30;
 export const MATCHING_STORE_MIN_SCORE = 35;
+const MATCHING_LOOKBACK_DAYS = 60;
+const MS_PER_DAY = 86_400_000;
 
 export interface InsertedMatchRow {
   id: string;
@@ -160,7 +162,9 @@ export async function runMatchingForReport(
     }
 
     const oppositeType = source.type === "lost" ? "found" : "lost";
-    const sinceIso = new Date(getNow() - 60 * 86_400_000).toISOString();
+    const sinceIso = new Date(
+      getNow() - MATCHING_LOOKBACK_DAYS * MS_PER_DAY,
+    ).toISOString();
 
     const rawCandidates = await db.fetchOppositeCandidates({
       oppositeType,

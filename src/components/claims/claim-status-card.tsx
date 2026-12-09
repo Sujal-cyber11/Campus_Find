@@ -9,6 +9,10 @@ import {
   withdrawClaimAction,
   type ClaimActionState,
 } from "@/lib/claims/actions";
+import {
+  getClaimStatusBadgeVariant,
+  getClaimStatusLabel,
+} from "@/lib/claims/presentation";
 import type { ClaimantOwnClaim } from "@/lib/claims/queries";
 import { formatDateLabel } from "@/lib/utils";
 
@@ -30,23 +34,8 @@ export function ClaimStatusCard({
     INITIAL_STATE,
   );
 
-  const badgeVariant =
-    claim.status === "accepted"
-      ? "active"
-      : claim.status === "rejected"
-        ? "rejected"
-        : claim.status === "withdrawn"
-          ? "neutral"
-          : "pending";
-
-  const statusLabel =
-    claim.status === "accepted"
-      ? "Accepted"
-      : claim.status === "rejected"
-        ? "Not accepted"
-        : claim.status === "withdrawn"
-          ? "Withdrawn"
-          : "Pending review";
+  const badgeVariant = getClaimStatusBadgeVariant(claim.status);
+  const statusLabel = getClaimStatusLabel(claim.status);
 
   return (
     <Card className="space-y-4 p-5 sm:p-6">

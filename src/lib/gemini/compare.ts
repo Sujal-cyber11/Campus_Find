@@ -10,6 +10,9 @@ import {
 } from "@/lib/gemini/schemas";
 
 export const COMPARE_TIMEOUT_MS = 5000;
+const MIN_COMPARE_TIMEOUT_MS = 1000;
+const COMPARE_MAX_CANDIDATES = 5;
+const COMPARE_MAX_OUTPUT_TOKENS = 350;
 
 export interface PublicComparisonItem {
   id: string;
@@ -28,13 +31,16 @@ export async function compareReportsSemantic(
   candidates: ReadonlyArray<PublicComparisonItem>,
   timeoutMs: number = COMPARE_TIMEOUT_MS,
 ): Promise<GeminiCallResult<Map<string, number>>> {
-  const limited = candidates.slice(0, 5);
+  const limited = candidates.slice(0, COMPARE_MAX_CANDIDATES);
   if (limited.length === 0) {
     return { ok: true, data: new Map() };
   }
 
   const allowedIds = new Set(limited.map((item) => item.id));
-  const clampedTimeout = Math.max(1000, Math.min(timeoutMs, COMPARE_TIMEOUT_MS));
+  const clampedTimeout = Math.max(
+    MIN_COMPARE_TIMEOUT_MS,
+    Math.min(timeoutMs, COMPARE_TIMEOUT_MS),
+  );
 
   const formatPublicItem = (label: string, item: PublicComparisonItem): string =>
     [
@@ -58,7 +64,7 @@ export async function compareReportsSemantic(
     contents: promptContent,
     systemInstruction: COMPARE_REPORTS_SYSTEM_INSTRUCTION,
     timeoutMs: clampedTimeout,
-    maxOutputTokens: 350,
+    maxOutputTokens: COMPARE_MAX_OUTPUT_TOKENS,
     responseJsonSchema: COMPARE_RESPONSE_JSON_SCHEMA,
     parseOutput: (rawText) => parseCompareJson(rawText, allowedIds),
   });

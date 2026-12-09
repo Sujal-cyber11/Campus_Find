@@ -12,6 +12,10 @@ import {
   reviewClaimAction,
   type ClaimActionState,
 } from "@/lib/claims/actions";
+import {
+  getClaimStatusBadgeVariant,
+  getClaimStatusLabel,
+} from "@/lib/claims/presentation";
 import type { OwnedReportClaimItem } from "@/lib/claims/queries";
 import type { ReportStatus } from "@/lib/reports/constants";
 import { formatDateLabel } from "@/lib/utils";
@@ -34,23 +38,8 @@ function ClaimReviewRow({ claim }: { claim: OwnedReportClaimItem }) {
 
   const noteError = state.fieldErrors?.reviewer_note?.[0];
 
-  const badgeVariant =
-    claim.status === "accepted"
-      ? "active"
-      : claim.status === "rejected"
-        ? "rejected"
-        : claim.status === "withdrawn"
-          ? "neutral"
-          : "pending";
-
-  const statusText =
-    claim.status === "accepted"
-      ? "Accepted"
-      : claim.status === "rejected"
-        ? "Rejected"
-        : claim.status === "withdrawn"
-          ? "Withdrawn"
-          : "Pending";
+  const badgeVariant = getClaimStatusBadgeVariant(claim.status);
+  const statusText = getClaimStatusLabel(claim.status);
 
   return (
     <div className="space-y-3 rounded-xl border border-border-subtle bg-subtle/40 p-4">

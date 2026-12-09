@@ -7,6 +7,7 @@ import type { AllowedImageMime, SafeImageExtension } from "@/lib/uploads/validat
 
 export const PUBLIC_PHOTO_BUCKET = "report-photos-public";
 export const PRIVATE_PHOTO_BUCKET = "report-photos-private";
+const PRIVATE_PHOTO_SIGNED_URL_TTL_SECONDS = 60;
 
 export type ReportPhotoBucket =
   | typeof PUBLIC_PHOTO_BUCKET
@@ -130,7 +131,7 @@ export async function createPrivatePhotoSignedUrl(
 
     const { data: signedData, error: signedError } = await supabase.storage
       .from(PRIVATE_PHOTO_BUCKET)
-      .createSignedUrl(privateRow.private_photo_path, 60);
+      .createSignedUrl(privateRow.private_photo_path, PRIVATE_PHOTO_SIGNED_URL_TTL_SECONDS);
 
     if (signedError || !signedData?.signedUrl) {
       return null;

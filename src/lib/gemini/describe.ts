@@ -9,6 +9,7 @@ import { isSensitiveCategory, type ReportCategory } from "@/lib/reports/constant
 import type { AllowedImageMime } from "@/lib/uploads/validate";
 
 export const DESCRIBE_TIMEOUT_MS = 8000;
+const DESCRIBE_MAX_OUTPUT_TOKENS = 350;
 
 export type DescribeItemPhotoResult =
   | { sensitive: true }
@@ -43,7 +44,7 @@ export async function describeItemPhoto(
     ],
     systemInstruction: DESCRIBE_PHOTO_SYSTEM_INSTRUCTION,
     timeoutMs: DESCRIBE_TIMEOUT_MS,
-    maxOutputTokens: 350,
+    maxOutputTokens: DESCRIBE_MAX_OUTPUT_TOKENS,
     responseJsonSchema: PHOTO_DESC_RESPONSE_JSON_SCHEMA,
     parseOutput: parsePhotoDescJson,
   });

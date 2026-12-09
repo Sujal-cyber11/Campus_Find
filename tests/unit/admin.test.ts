@@ -147,10 +147,23 @@ describe("admin actions enforcement and fail-closed limits", () => {
   it("blocks non-admin callers on every admin action and blocks self-suspension", async () => {
     mockSessionProfile({ userId: OTHER_USER_ID, role: "user", accountStatus: "active" });
 
-    const fd = new FormData();
-    fd.set("flag_id", FLAG_ID);
-    await expect(dismissFlagAction({}, fd)).rejects.toThrow("NEXT_REDIRECT:/dashboard");
+    const flagFd = new FormData();
+    flagFd.set("flag_id", FLAG_ID);
+    flagFd.set("report_id", REPORT_ID);
+    const statusFd = new FormData();
+    statusFd.set("user_id", OTHER_USER_ID);
+    statusFd.set("account_status", "suspended");
+
+    await expect(dismissFlagAction({}, flagFd)).rejects.toThrow("NEXT_REDIRECT:/dashboard");
+    await expect(removeFlaggedReportAction({}, flagFd)).rejects.toThrow("NEXT_REDIRECT:/dashboard");
+    await expect(setAccountStatusAction({}, statusFd)).rejects.toThrow("NEXT_REDIRECT:/dashboard");
     await expect(runExpiryAction({})).rejects.toThrow("NEXT_REDIRECT:/dashboard");
+
+    mockSessionProfile({ userId: null });
+    await expect(dismissFlagAction({}, flagFd)).rejects.toThrow("NEXT_REDIRECT:/login");
+    await expect(removeFlaggedReportAction({}, flagFd)).rejects.toThrow("NEXT_REDIRECT:/login");
+    await expect(setAccountStatusAction({}, statusFd)).rejects.toThrow("NEXT_REDIRECT:/login");
+    await expect(runExpiryAction({})).rejects.toThrow("NEXT_REDIRECT:/login");
 
     mockSessionProfile({ userId: ADMIN_ID, role: "admin", accountStatus: "active" });
     const selfFd = new FormData();
