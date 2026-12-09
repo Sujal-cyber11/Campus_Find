@@ -26,6 +26,23 @@ function readStringField(formData: FormData, key: string): string {
   return typeof value === "string" ? value : "";
 }
 
+function logSupabaseAuthError(
+  action: "signup" | "login",
+  error: { status?: number; code?: string; name?: string } | null,
+): void {
+  if (!error) {
+    return;
+  }
+  console.error(
+    `[auth:${action}]`,
+    JSON.stringify({
+      status: error.status ?? null,
+      code: error.code ?? null,
+      name: error.name ?? null,
+    }),
+  );
+}
+
 /**
  * Register a new student account via Supabase Auth, storing display_name in user metadata
  * so the handle_new_user database trigger creates the profile row.
@@ -85,6 +102,7 @@ export async function signupAction(
   });
 
   if (error || !data.user) {
+    logSupabaseAuthError("signup", error);
     // Generic message so account existence cannot be enumerated
     return {
       error: "Unable to create account with those details. Please check your input or try logging in.",
@@ -147,6 +165,7 @@ export async function loginAction(
   });
 
   if (error || !data.user) {
+    logSupabaseAuthError("login", error);
     return {
       error: "Invalid email or password.",
     };
