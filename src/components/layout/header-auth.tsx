@@ -1,3 +1,4 @@
+import { connection } from "next/server";
 import { MobileNav, type HeaderUserSummary, type NavItem } from "@/components/layout/mobile-nav";
 import { Button } from "@/components/ui/button";
 import { logoutAction } from "@/lib/auth/actions";
@@ -8,6 +9,7 @@ interface HeaderAuthProps {
 }
 
 export async function HeaderAuth({ navItems }: HeaderAuthProps) {
+  await connection();
   const user = await getCurrentUser();
   const userSummary: HeaderUserSummary | null = user ? { displayName: user.displayName } : null;
 

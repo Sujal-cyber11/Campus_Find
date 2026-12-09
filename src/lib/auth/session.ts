@@ -1,5 +1,6 @@
 import "server-only";
 import { redirect } from "next/navigation";
+import { connection } from "next/server";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export type UserRole = "user" | "admin";
@@ -18,6 +19,8 @@ export interface AuthenticatedUser {
  * Uses supabase.auth.getUser() (never getSession()) and queries public.profiles directly.
  */
 export async function getCurrentUser(): Promise<AuthenticatedUser | null> {
+  await connection();
+
   let supabase;
   try {
     supabase = await createSupabaseServerClient();
@@ -61,6 +64,7 @@ export async function getCurrentUser(): Promise<AuthenticatedUser | null> {
  * Require an authenticated user with an active account, redirecting otherwise.
  */
 export async function requireActiveUser(): Promise<AuthenticatedUser> {
+  await connection();
   const currentUser = await getCurrentUser();
   if (!currentUser) {
     redirect("/login");
@@ -75,6 +79,7 @@ export async function requireActiveUser(): Promise<AuthenticatedUser> {
  * Require an active admin user verified against public.profiles in the database on every call.
  */
 export async function requireAdmin(): Promise<AuthenticatedUser> {
+  await connection();
   const currentUser = await requireActiveUser();
   if (currentUser.role !== "admin") {
     redirect("/dashboard");
