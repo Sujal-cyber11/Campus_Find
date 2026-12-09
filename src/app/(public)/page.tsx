@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import { ItemCard } from "@/components/items/item-card";
 import { PROJECT_DISCLAIMER } from "@/components/layout/site-footer";
 import { Alert } from "@/components/ui/alert";
@@ -16,7 +17,14 @@ import {
 } from "@/components/ui/icons";
 import { Input } from "@/components/ui/input";
 import { SectionHeading } from "@/components/ui/section-heading";
-import { SAMPLE_FOUND_ITEMS, SAMPLE_LOST_ITEMS } from "@/lib/sample-data";
+import { Skeleton } from "@/components/ui/skeleton";
+import {
+  getCategoryLabel,
+  getLocationLabel,
+  type ReportType,
+} from "@/lib/reports/constants";
+import { getRecentReports } from "@/lib/reports/queries";
+import { formatDateLabel } from "@/lib/utils";
 
 const HOW_IT_WORKS_STEPS = [
   {
@@ -67,6 +75,79 @@ const SAFETY_PILLARS = [
   },
 ] as const;
 
+function ReportsGridSkeleton() {
+  return (
+    <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+      {Array.from({ length: 6 }).map((_, index) => (
+        <Card key={index} className="overflow-hidden">
+          <Skeleton className="aspect-[16/10] w-full rounded-none" />
+          <div className="space-y-2.5 p-4">
+            <Skeleton className="h-5 w-3/4" />
+            <Skeleton className="h-4 w-1/2" />
+            <Skeleton className="h-4 w-2/3" />
+          </div>
+        </Card>
+      ))}
+    </div>
+  );
+}
+
+async function RecentReportsGrid({ type }: { type: ReportType }) {
+  const { items, error } = await getRecentReports(type, 6);
+
+  if (error) {
+    return (
+      <Alert variant="error" title="Could not load recent reports">
+        {error}
+      </Alert>
+    );
+  }
+
+  if (items.length === 0) {
+    return type === "found" ? (
+      <EmptyState
+        title="No found items reported yet"
+        description="Found something around campus? Post a report so its owner can verify and claim it."
+        actionLabel="Report a found item"
+        actionHref="/reports/new?type=found"
+      />
+    ) : (
+      <EmptyState
+        title="No lost items reported yet"
+        description="Misplaced something on campus? File a quick report to alert others and check matches."
+        actionLabel="Report a lost item"
+        actionHref="/reports/new?type=lost"
+      />
+    );
+  }
+
+  return (
+    <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+      {items.map((item) => {
+        const locationBase = getLocationLabel(item.locationCode);
+        const locationDisplay =
+          item.locationDetail && item.locationCode === "other"
+            ? `${locationBase}: ${item.locationDetail}`
+            : locationBase;
+
+        return (
+          <ItemCard
+            key={item.id}
+            type={item.type}
+            title={item.title}
+            category={getCategoryLabel(item.category)}
+            location={locationDisplay}
+            dateLabel={formatDateLabel(item.incidentDate)}
+            imageUrl={item.photoUrl}
+            hasPrivatePhoto={item.hasPrivatePhoto}
+            href={`/reports/${item.id}`}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
 export default function HomePage() {
   return (
     <div className="flex flex-col">
@@ -108,6 +189,7 @@ export default function HomePage() {
                   id="home-search"
                   name="q"
                   type="search"
+                  maxLength={100}
                   placeholder="Search e.g. calculator, bottle, keys, library..."
                   className="pl-11"
                 />
@@ -152,29 +234,9 @@ export default function HomePage() {
             className="mb-6"
           />
 
-          {SAMPLE_FOUND_ITEMS.length === 0 ? (
-            <EmptyState
-              title="No found items reported yet"
-              description="Found something around campus? Post a report so its owner can verify and claim it."
-              actionLabel="Report a found item"
-              actionHref="/reports/new?type=found"
-            />
-          ) : (
-            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
-              {SAMPLE_FOUND_ITEMS.map((item) => (
-                <ItemCard
-                  key={item.id}
-                  type={item.type}
-                  title={item.title}
-                  category={item.category}
-                  location={item.location}
-                  dateLabel={item.dateLabel}
-                  imageUrl={item.imageUrl}
-                  href={item.href}
-                />
-              ))}
-            </div>
-          )}
+          <Suspense fallback={<ReportsGridSkeleton />}>
+            <RecentReportsGrid type="found" />
+          </Suspense>
         </Container>
       </section>
 
@@ -190,29 +252,9 @@ export default function HomePage() {
             className="mb-6"
           />
 
-          {SAMPLE_LOST_ITEMS.length === 0 ? (
-            <EmptyState
-              title="No lost items reported yet"
-              description="Misplaced something on campus? File a quick report to alert others and check matches."
-              actionLabel="Report a lost item"
-              actionHref="/reports/new?type=lost"
-            />
-          ) : (
-            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
-              {SAMPLE_LOST_ITEMS.map((item) => (
-                <ItemCard
-                  key={item.id}
-                  type={item.type}
-                  title={item.title}
-                  category={item.category}
-                  location={item.location}
-                  dateLabel={item.dateLabel}
-                  imageUrl={item.imageUrl}
-                  href={item.href}
-                />
-              ))}
-            </div>
-          )}
+          <Suspense fallback={<ReportsGridSkeleton />}>
+            <RecentReportsGrid type="lost" />
+          </Suspense>
         </Container>
       </section>
 

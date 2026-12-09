@@ -1,6 +1,7 @@
 import { connection } from "next/server";
 import { MobileNav, type HeaderUserSummary, type NavItem } from "@/components/layout/mobile-nav";
 import { Button } from "@/components/ui/button";
+import { MenuIcon } from "@/components/ui/icons";
 import { logoutAction } from "@/lib/auth/actions";
 import { getCurrentUser } from "@/lib/auth/session";
 
@@ -47,7 +48,7 @@ export async function HeaderAuth({ navItems }: HeaderAuthProps) {
   );
 }
 
-export function HeaderAuthFallback({ navItems }: HeaderAuthProps) {
+export function HeaderAuthFallback() {
   return (
     <>
       <div className="hidden items-center gap-2 md:flex">
@@ -58,7 +59,14 @@ export function HeaderAuthFallback({ navItems }: HeaderAuthProps) {
           Sign up
         </Button>
       </div>
-      <MobileNav items={navItems} user={null} />
+      <div className="md:hidden">
+        <span
+          aria-hidden="true"
+          className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl border border-border bg-surface text-ink"
+        >
+          <MenuIcon className="h-5 w-5" />
+        </span>
+      </div>
     </>
   );
 }

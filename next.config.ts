@@ -1,9 +1,37 @@
 import type { NextConfig } from "next";
 
+function getSupabaseRemotePatterns(): NonNullable<NextConfig["images"]>["remotePatterns"] {
+  const rawUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  if (!rawUrl) {
+    return [];
+  }
+
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return [];
+    }
+
+    return [
+      {
+        protocol: parsed.protocol === "http:" ? "http" : "https",
+        hostname: parsed.hostname,
+        port: parsed.port || "",
+        pathname: "/storage/v1/object/public/report-photos-public/**",
+      },
+    ];
+  } catch {
+    return [];
+  }
+}
+
 const nextConfig: NextConfig = {
   poweredByHeader: false,
   cacheComponents: true,
   partialPrefetching: true,
+  images: {
+    remotePatterns: getSupabaseRemotePatterns(),
+  },
   turbopack: {
     rules: {
       "*.css": {

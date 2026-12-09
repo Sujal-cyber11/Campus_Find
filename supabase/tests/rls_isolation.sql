@@ -22,6 +22,7 @@ DECLARE
   v_cnt     integer;
   v_blocked boolean;
   v_status  text;
+  v_handover_method text;
   v_snap    text;
   v_i       integer;
 BEGIN
@@ -55,8 +56,8 @@ BEGIN
   SET LOCAL ROLE authenticated;
   PERFORM pg_catalog.set_config('request.jwt.claims', pg_catalog.json_build_object('sub', v_user_a, 'role', 'authenticated')::text, true);
 
-  INSERT INTO public.reports (user_id, type, category, title, description, location_code, incident_date, public_photo_path)
-  VALUES (v_user_a, 'found', 'electronics', 'Found Silver Calculator', 'Found a scientific calculator near lab desk.', 'computer_labs', current_date, v_user_a::text || '/r1/photo.jpg')
+  INSERT INTO public.reports (user_id, type, category, title, description, location_code, incident_date, public_photo_path, handover_method)
+  VALUES (v_user_a, 'found', 'electronics', 'Found Silver Calculator', 'Found a scientific calculator near lab desk.', 'computer_labs', current_date, v_user_a::text || '/r1/photo.jpg', 'direct')
   RETURNING id INTO v_found_a;
 
   INSERT INTO public.report_private_details (report_id, private_notes, handover_note)
@@ -166,7 +167,34 @@ BEGIN
   IF v_cnt <> 1 THEN
     RAISE EXCEPTION 'FAIL: anon could not see active recent report in public_reports_v';
   END IF;
-  RAISE NOTICE 'PASS: anon sees active recent reports and never sees rejected, expired, or >60-day reports';
+
+  SELECT v.handover_method INTO v_handover_method
+  FROM public.public_reports_v v
+  WHERE v.id = v_found_a;
+  IF v_handover_method <> 'direct' THEN
+    RAISE EXCEPTION 'FAIL: anon could not read handover_method from public_reports_v';
+  END IF;
+
+  v_blocked := false;
+  BEGIN
+    EXECUTE 'SELECT user_id FROM public.public_reports_v LIMIT 1';
+  EXCEPTION WHEN undefined_column THEN
+    v_blocked := true;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'FAIL: anon could read user_id from public_reports_v';
+  END IF;
+
+  v_blocked := false;
+  BEGIN
+    EXECUTE 'SELECT user_id FROM public.reports LIMIT 1';
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_blocked := true;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'FAIL: anon could read user_id from public.reports';
+  END IF;
+  RAISE NOTICE 'PASS: anon sees active recent reports + handover_method, cannot read user_id, and never sees rejected, expired, or >60-day reports';
 
   -- ============================================================================
   -- CHECK 4: anon and authenticated cannot execute consume_rate_limit or write_audit_log
@@ -315,7 +343,29 @@ BEGIN
   IF NOT v_blocked THEN
     RAISE EXCEPTION 'FAIL: user_a inserted report with user_b photo path';
   END IF;
-  RAISE NOTICE 'PASS: invalid user_id, status != active, and foreign photo path inserts blocked';
+
+  v_blocked := false;
+  BEGIN
+    INSERT INTO public.reports (user_id, type, category, title, description, location_code, incident_date, handover_method)
+    VALUES (v_user_a, 'lost', 'keys', 'Lost With Handover', 'Lost report must not accept a handover method.', 'canteen', current_date, 'direct');
+  EXCEPTION WHEN check_violation THEN
+    v_blocked := true;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'FAIL: lost report with handover_method was not rejected';
+  END IF;
+
+  v_blocked := false;
+  BEGIN
+    INSERT INTO public.reports (user_id, type, category, title, description, location_code, incident_date)
+    VALUES (v_user_a, 'found', 'keys', 'Found No Handover', 'Found report without a handover method must fail.', 'canteen', current_date);
+  EXCEPTION WHEN check_violation THEN
+    v_blocked := true;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'FAIL: found report without handover_method was not rejected';
+  END IF;
+  RAISE NOTICE 'PASS: invalid user_id, status != active, foreign photo path, and invalid handover_method inserts blocked';
 
   -- ============================================================================
   -- CHECK 8: Hourly DB insert throttle blocks 11th report insert in 1 hour (fresh user)
@@ -445,8 +495,8 @@ BEGIN
   PERFORM public.admin_set_account_status(v_user_b, 'suspended', 'Test suspension');
 
   -- Create a found report as active admin so suspended user_b has an eligible target for the claim check
-  INSERT INTO public.reports (user_id, type, category, title, description, location_code, incident_date)
-  VALUES (v_admin, 'found', 'books_notes', 'Found Admin Book', 'Found textbook left near auditorium.', 'auditorium', current_date)
+  INSERT INTO public.reports (user_id, type, category, title, description, location_code, incident_date, handover_method)
+  VALUES (v_admin, 'found', 'books_notes', 'Found Admin Book', 'Found textbook left near auditorium.', 'auditorium', current_date, 'collection_point')
   RETURNING id INTO v_found_admin;
 
   PERFORM pg_catalog.set_config('request.jwt.claims', pg_catalog.json_build_object('sub', v_user_b, 'role', 'authenticated')::text, true);

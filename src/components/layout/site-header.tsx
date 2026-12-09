@@ -39,7 +39,7 @@ export function SiteHeader() {
           ))}
         </nav>
 
-        <Suspense fallback={<HeaderAuthFallback navItems={NAV_ITEMS} />}>
+        <Suspense fallback={<HeaderAuthFallback />}>
           <HeaderAuth navItems={NAV_ITEMS} />
         </Suspense>
       </Container>

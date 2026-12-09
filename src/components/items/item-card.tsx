@@ -1,3 +1,4 @@
+import Image from "next/image";
 import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
@@ -15,6 +16,7 @@ export interface ItemCardProps {
   location: string;
   dateLabel: string;
   imageUrl: string | null;
+  hasPrivatePhoto?: boolean;
   href: string;
 }
 
@@ -25,6 +27,7 @@ export function ItemCard({
   location,
   dateLabel,
   imageUrl,
+  hasPrivatePhoto = false,
   href,
 }: ItemCardProps) {
   const typeLabel = type === "lost" ? "Lost" : "Found";
@@ -37,8 +40,7 @@ export function ItemCard({
       >
         <div className="relative flex aspect-[16/10] w-full items-center justify-center overflow-hidden border-b border-border-subtle bg-subtle">
           {imageUrl ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
+            <Image
               src={imageUrl}
               alt={`${typeLabel} item: ${title}`}
               width={480}
@@ -48,7 +50,9 @@ export function ItemCard({
           ) : (
             <div className="flex flex-col items-center gap-1.5 px-4 text-center text-muted">
               <ImagePlaceholderIcon className="h-8 w-8" />
-              <span className="text-xs font-medium">No public photo</span>
+              <span className="text-xs font-medium">
+                {hasPrivatePhoto ? "Photo withheld to protect privacy" : "No public photo"}
+              </span>
             </div>
           )}
           <div className="absolute left-3 top-3">
