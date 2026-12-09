@@ -81,27 +81,44 @@ All tables have `ALTER TABLE ... ENABLE ROW LEVEL SECURITY;` (deny by default). 
 | `report_private_details` | `owner` | Report `user_id = auth.uid()` | Report `user_id = auth.uid()` | Report `user_id = auth.uid()` | Cascade only |
 | `report_private_details` | `admin` | All | Deny | All | All |
 | `claims` | `anon` | Deny | Deny | Deny | Deny |
-| `claims` | `claimant` | `claimant_id = auth.uid()` | `claimant_id = auth.uid()` & not report owner & report `found` & active | `claimant_id = auth.uid()` (withdraw pending only) | Deny |
-| `claims` | `report_owner` | Claims on own report | Deny | Review (`pending -> accepted/rejected`) on own report | Deny |
+| `claims` | `claimant` | `claimant_id = auth.uid()` | `claimant_id = auth.uid()` & `account_status = 'active'` & not report owner & report `found` & active | `claimant_id = auth.uid()` (via `withdrawClaim` action only) | Deny |
+| `claims` | `report_owner` | Claims on own report (via server query: claimant `display_name` only, no email) | Deny | Review (`pending -> accepted/rejected`) via `reviewClaim` action | Deny |
 | `claims` | `other` | Deny | Deny | Deny | Deny |
 | `claims` | `admin` | All | Deny | All | All |
 | `matches` | `anon` / `other` | Deny | Deny | Deny | Deny |
-| `matches` | `owner` | Lost or found report owner | Server-only (`service_role`) | Deny | Cascade only |
+| `matches` | `owner` | Lost or found report owner (counterpart joined via `public_reports_v` public cols only) | Server-only (`service_role`) | Deny | Cascade only |
 | `matches` | `admin` | All | Server-only | Deny | All |
 | `notifications` | `anon` / `other` | Deny | Deny | Deny | Deny |
 | `notifications` | `owner` | `user_id = auth.uid()` | Server-only (`service_role`) | `user_id = auth.uid()` (`is_read` only) | `user_id = auth.uid()` |
 | `notifications` | `admin` | Own / All | Server-only | Own | Own |
 | `flags` | `anon` / `other` | Deny | Deny | Deny | Deny |
-| `flags` | `reporter` | `reporter_id = auth.uid()` | `reporter_id = auth.uid()` & not own report | Deny | Deny |
+| `flags` | `reporter` | `reporter_id = auth.uid()` | `reporter_id = auth.uid()` & `account_status = 'active'` & not own report | Deny | Deny |
 | `flags` | `admin` | All | Deny | All (`status`, `resolved_by`) | All |
 | `rate_limits` | `anon` / `auth` / `admin` | Deny | Deny (via `consume_rate_limit` RPC) | Deny (via RPC) | Deny (via RPC) |
-| `audit_log` | `anon` / `owner` / `other` | Deny | Server-only (`service_role`) | Deny | Deny |
-| `audit_log` | `admin` | All | Server-only (`service_role`) | Deny | Deny |
+| `audit_log` | `anon` / `owner` / `other` | Deny | Deny (inserts only via `write_audit_log` `SECURITY DEFINER`) | Deny | Deny |
+| `audit_log` | `admin` | All (read-only) | Deny (inserts only via `write_audit_log` `SECURITY DEFINER`) | Deny | Deny |
 
 **Protected Columns, Views & Functions:**
-- Column privileges + `BEFORE UPDATE` triggers prevent non-admins from modifying `profiles.role`, `profiles.account_status`, `reports.user_id`, `reports.status`, `claims.claimant_id`, or `claims.handover_note_snapshot`.
+- **Account suspension DB guard:** `INSERT` policies on `reports`, `claims`, and `flags` require `EXISTS (SELECT 1 FROM profiles WHERE id = auth.uid() AND account_status = 'active')`, enforced in Postgres RLS (not only app code).
+- **Column & status locking:** Column privileges + `BEFORE UPDATE` triggers prevent non-admins from modifying `profiles.role`, `profiles.account_status`, `reports.user_id`, `reports.status`, `claims.claimant_id`, or `claims.handover_note_snapshot`.
 - **Handover isolation:** When a claim transitions `pending -> accepted`, a `BEFORE UPDATE` trigger copies `report_private_details.handover_note` into `claims.handover_note_snapshot` (and marks the found report `resolved`). Accepted claimants read `handover_note_snapshot` on their own `claims` row without ever accessing `report_private_details`.
-- **Public listing exposure:** `REVOKE SELECT (user_id) ON reports FROM anon;` plus view `public_reports_v` created `WITH (security_invoker = true)` selecting only explicit public columns (`id, type, category, title, description, location_code, location_detail, incident_date, status, public_photo_path, has_private_photo, created_at`). Views and query helpers use `SECURITY INVOKER` so caller RLS always applies; only `handle_new_user()` and `consume_rate_limit()` use `SECURITY DEFINER` with `SET search_path = public`.
+- **Claimant privacy:** `profiles` denies `other` reads; finders view claims on their found reports through a server-gated query (`getClaimsForOwnedReport` / RPC) returning only `claims` fields + `profiles.display_name` (never email).
+- **Public listing exposure & lazy expiry:** `REVOKE SELECT (user_id) ON reports FROM anon;` plus view `public_reports_v` (`WITH (security_invoker = true)`) selecting only explicit public columns (`id, type, category, title, description, location_code, location_detail, incident_date, status, public_photo_path, has_private_photo, created_at`) where `created_at >= now() - interval '60 days'` and `status <> 'expired'`. Views/query helpers use `SECURITY INVOKER`; `handle_new_user()`, `consume_rate_limit()`, `write_audit_log()`, and `expire_stale_reports()` use `SECURITY DEFINER` with `SET search_path = public`.
+
+### Allowed Status Transitions (Server Actions & `SECURITY DEFINER` Only)
+
+| Entity | From -> To | Allowed Trigger | Function / Server Action |
+|---|---|---|---|
+| `report` | `(new) -> active` | Owner (`active` account) | `createReportAction` (validated Zod insert) |
+| `report` | `active -> matched` | System | `runMatchingForReport` (`service_role` / `SECURITY DEFINER`) |
+| `report` | `active \| matched -> claim_pending` | System (on first pending claim) | `submitClaimAction` + `claims` `AFTER INSERT` trigger |
+| `report` | `claim_pending -> active` | System (when last pending claim rejected/withdrawn) | `reviewClaimAction` / `withdrawClaimAction` trigger |
+| `report` | `active \| matched \| claim_pending -> resolved` | Owner or System (on claim accept) | `resolveReportAction` or `claims` accept trigger |
+| `report` | `active \| matched -> expired` | System (lazy, `> 60 days` old) | `expire_stale_reports()` (`SECURITY DEFINER`, no cron) |
+| `report` | `active \| matched \| claim_pending -> rejected` | Admin | `moderateReportAction` (`requireAdmin()`) |
+| `claim` | `(new) -> pending` | Claimant (`active` account, non-owner) | `submitClaimAction` |
+| `claim` | `pending -> accepted \| rejected` | Found report owner or Admin | `reviewClaimAction` / `moderateClaimAction` |
+| `claim` | `pending -> withdrawn` | Claimant | `withdrawClaimAction` |
 
 ## 4. Storage Design
 
@@ -110,7 +127,7 @@ All tables have `ALTER TABLE ... ENABLE ROW LEVEL SECURITY;` (deny by default). 
 | `report-photos-public` | Yes | `electronics`, `keys`, `books_notes`, `accessories`, `clothing`, `other` | `<user_id>/<report_id>/<uuid>.<ext>` | 5 MB; `.jpg`, `.jpeg`, `.png`, `.webp` |
 | `report-photos-private` | No | `id_card`, `wallet_cards` | `<user_id>/<report_id>/<uuid>.<ext>` | 5 MB; `.jpg`, `.jpeg`, `.png`, `.webp` |
 
-- **Server-side upload validation (`src/lib/uploads/`):** Authenticated request (Origin-verified, rate-limited) submits `FormData` to `/api/uploads`. Server checks: auth session -> active account -> category -> file size `<= 5 MB` -> extension & MIME allowlist -> magic bytes (`FF D8 FF` JPEG, `89 50 4E 47 0D 0A 1A 0A` PNG, `RIFF....WEBP` WebP) -> generates `crypto.randomUUID()` filename -> uploads to target bucket via server client (`storage.objects` RLS limits writes or server writes to verified path). Client filenames are discarded.
+- **Server-side upload validation (`src/lib/uploads/`):** Authenticated request (Origin-verified, rate-limited) submits `FormData` to `/api/uploads`. Server checks: auth session -> active account -> category -> file size `<= 5 MB` -> extension & MIME allowlist -> magic bytes (`FF D8 FF` JPEG, `89 50 4E 47 0D 0A 1A 0A` PNG, `RIFF....WEBP` WebP) -> **EXIF stripping:** strip JPEG `APP1` (`FF E1`) segments in pure TypeScript (tested with a crafted sample); PNG/WebP metadata is not stripped (time-boxed; limitation documented in `SECURITY.md`, and if JPEG stripping grows complex, drop and document) -> generates `crypto.randomUUID()` filename -> uploads to target bucket via server client. Client filenames are discarded.
 - **Signed URLs:** For `report-photos-private`, a server-only helper checks `auth.uid() === report.user_id || isAdmin`, then issues `createSignedUrl(path, 60)` (60-second TTL, `Cache-Control: no-store`). Public UI renders a generic category placeholder when `has_private_photo = true`.
 
 ## 5. Auth & Session Architecture
@@ -121,7 +138,7 @@ All tables have `ALTER TABLE ... ENABLE ROW LEVEL SECURITY;` (deny by default). 
   - Public: `/`, `/browse`, `/reports/[id]`, `/login`, `/signup`
   - Authenticated (`requireActiveUser()`): `/reports/new`, `/reports/[id]/claim`, `/dashboard`, `/notifications`, `/api/uploads`, `/api/gemini/*`
   - Admin (`requireAdmin()`): `/admin`, `/admin/flags`, `/admin/users` (checks `auth.getUser()`, queries `profiles`, enforces `role === 'admin' && account_status === 'active'`).
-- **Known Trade-off:** Email confirmation is disabled for the challenge to keep onboarding frictionless; mitigated by strict rate limiting on signup/mutations, `account_status = 'suspended'` enforcement, and admin moderation.
+- **Signup & Trade-offs:** Any valid email is accepted (no domain restriction). Email confirmation is disabled for the challenge to keep onboarding frictionless; mitigated by strict rate limiting on signup/mutations, `account_status = 'suspended'` enforcement in RLS, and admin moderation.
 
 ## 6. Gemini Module Design
 
@@ -150,7 +167,7 @@ Runs server-side (`src/lib/matching/engine.ts`) immediately after report creatio
 
 ## 8. Rate-Limit Design
 
-Postgres-backed via `rate_limits` and atomic `consume_rate_limit(p_key text, p_limit int, p_window_seconds int) RETURNS TABLE (allowed boolean, remaining int, reset_at timestamptz)` (`SECURITY DEFINER`, `SET search_path = public`).
+Postgres-backed via `rate_limits` and atomic `consume_rate_limit(p_key text, p_limit int, p_window_seconds int) RETURNS TABLE (allowed boolean, remaining int, reset_at timestamptz)` (`SECURITY DEFINER`, `SET search_path = public`), which also opportunistically purges stale rows (`window_start < now() - interval '1 day'`) on each call (no cron).
 
 | Action | Key Scope | Limit / Window | On Exceeded / RPC Error |
 |---|---|---|---|
@@ -230,9 +247,10 @@ Postgres-backed via `rate_limits` and atomic `consume_rate_limit(p_key text, p_l
 | Postgres Rate Limiting (`consume_rate_limit`) | Planned | Step 3 / 5 |
 | Native Mobile Apps, Chat, Maps, Payments, Reputation, Chatbots, Microservices | Out of scope | Excluded per `AGENTS.md` |
 
-## 12. Risks & Open Questions
+## 12. Resolved Decisions & Remaining Risks
 
-1. **Campus email restriction:** Should signup accept any valid email or restrict to ADGIPS college domain(s)? *Recommended default:* Accept any valid email for hackathon/testing ease, with rate limiting and moderation.
-2. **EXIF metadata stripping:** Serverless Vercel functions cannot rely on heavy native binaries like `sharp` without bundle impact. *Recommended default:* Reject oversized/invalid images via magic bytes, and optionally re-encode or strip EXIF segments in pure TS (JPEG APP1 marker stripping) if needed.
-3. **Report expiration:** How long should `active` reports stay open before marking `expired`? *Recommended default:* 60 days, enforced either via scheduled Supabase cron or filter/lazy expiry query.
-4. **Rate-limit row cleanup:** `rate_limits` rows accumulate over time. *Recommended default:* Opportunistically purge expired rows (`window_start < now() - interval '1 day'`) inside `consume_rate_limit` or a periodic SQL job.
+1. **Email policy (Resolved):** Accept any valid email with no domain restriction; rely on rate limits and admin moderation.
+2. **EXIF metadata stripping (Resolved):** Strip JPEG `APP1` markers in pure TypeScript with a crafted unit test (time-boxed; drop and document if complex). PNG/WebP metadata is not stripped and will be documented as a known limitation in `SECURITY.md`.
+3. **Report expiration (Resolved):** 60-day expiry enforced lazily—`public_reports_v` excludes reports older than 60 days, and `expire_stale_reports()` marks them `expired` opportunistically (no cron).
+4. **Rate-limit cleanup (Resolved):** Opportunistic purge of expired rows inside `consume_rate_limit()`.
+5. **Remaining Risk — Client-side abuse without email confirmation:** Mitigated via strict IP/user rate limits, RLS `account_status = 'active'` checks, and admin suspension.
