@@ -2,6 +2,8 @@
 
 Lost-and-found web application built for ADGIPS students.
 
+**Live site:** https://adgips-campus-find.vercel.app/
+
 > CampusFind is an independent student project. It is not operated, endorsed or officially supported by ADGIPS.
 
 ## Problem
