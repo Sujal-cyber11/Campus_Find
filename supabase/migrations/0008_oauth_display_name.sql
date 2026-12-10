@@ -12,7 +12,7 @@ DECLARE
   v_normalized text;
   v_clean_name text;
 BEGIN
-  v_raw_name := pg_catalog.coalesce(
+  v_raw_name := COALESCE(
     NULLIF(pg_catalog.btrim(NEW.raw_user_meta_data ->> 'display_name'), ''),
     NULLIF(pg_catalog.btrim(NEW.raw_user_meta_data ->> 'full_name'), ''),
     NULLIF(pg_catalog.btrim(NEW.raw_user_meta_data ->> 'name'), ''),
