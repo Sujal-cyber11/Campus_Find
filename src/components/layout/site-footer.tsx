@@ -5,10 +5,14 @@ import { LogoIcon } from "@/components/ui/icons";
 export const PROJECT_DISCLAIMER =
   "CampusFind is an independent student project. It is not operated, endorsed or officially supported by ADGIPS.";
 
+export const CONTACT_EMAIL = "sujalrastogi11@gmail.com";
+
 const FOOTER_LINKS = [
   { label: "Lost Items", href: "/browse?type=lost" },
   { label: "Found Items", href: "/browse?type=found" },
   { label: "Report an Item", href: "/reports/new" },
+  { label: "Privacy", href: "/privacy" },
+  { label: "Terms", href: "/terms" },
   { label: "Login", href: "/login" },
   { label: "Sign up", href: "/signup" },
 ] as const;
