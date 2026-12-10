@@ -20,8 +20,15 @@ async function LoginContent({ searchParams }: LoginPageProps) {
   const rawNext = typeof params.next === "string" ? params.next : undefined;
   const nextPath = getSafeRedirectPath(rawNext);
   const suspendedNotice = params.error === "suspended";
+  const oauthErrorNotice = params.error === "oauth";
 
-  return <LoginForm nextPath={nextPath} suspendedNotice={suspendedNotice} />;
+  return (
+    <LoginForm
+      nextPath={nextPath}
+      suspendedNotice={suspendedNotice}
+      oauthErrorNotice={oauthErrorNotice}
+    />
+  );
 }
 
 export default function LoginPage({ searchParams }: LoginPageProps) {

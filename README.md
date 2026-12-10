@@ -91,6 +91,7 @@ Run the SQL scripts in Supabase SQL Editor in exact numeric order:
 5. `supabase/migrations/0005_rls.sql`
 6. `supabase/migrations/0006_storage.sql`
 7. `supabase/migrations/0007_handover_method.sql`
+8. `supabase/migrations/0008_oauth_display_name.sql`
 
 To verify RLS and trigger isolation in Supabase (wrapped in `BEGIN ... ROLLBACK`), run:
 - `supabase/tests/rls_isolation.sql`
@@ -105,10 +106,17 @@ UPDATE public.profiles SET role = 'admin' WHERE id = '<user-uuid>';
 1. Import the GitHub repository into Vercel (`Framework Preset: Next.js`, `Production Branch: main`).
 2. Add all required environment variables in **Project Settings → Environment Variables** (`NEXT_PUBLIC_*` marked as **Config**, server secrets without `NEXT_PUBLIC_` kept **Sensitive**).
 3. Deploy, copy the live `https://...vercel.app` domain, update `NEXT_PUBLIC_SITE_URL` if needed, and **Redeploy** so `NEXT_PUBLIC_*` variables are baked into the build.
-4. Set the **Site URL** and **Redirect URLs** in **Supabase Dashboard → Authentication → URL Configuration** to match the Vercel URL.
+4. Set the **Site URL** and **Redirect URLs** in **Supabase Dashboard → Authentication → URL Configuration** to match your Vercel URL (include `https://<your-domain>/auth/callback`).
+
+## Google Sign-In Setup (Supabase)
+
+1. In Google Cloud Console, create an OAuth 2.0 Web Client ID for your Supabase callback URL (`https://<your-project-ref>.supabase.co/auth/v1/callback`).
+2. In **Supabase Dashboard → Authentication → Sign In / Providers → Google**, paste the **Client ID** and **Client Secret** directly in Supabase Dashboard (never put Google OAuth client secrets into `.env*`, Vercel, or Git).
+3. **Important:** Under **Supabase Dashboard → Authentication → Providers → Email**, make sure **Confirm email** is enabled **before** turning on Google sign-in so unverified email accounts cannot auto-link with a Google account.
+4. Confirm `https://<your-domain>/auth/callback` (and `http://localhost:3000/auth/callback` for local dev) is listed in Supabase **Authentication → URL Configuration → Redirect URLs**.
 
 ## Known Limitations (Honest Scope Notes)
 
 - **Image EXIF metadata is not stripped:** Uploaded JPEG, PNG, and WebP photos are validated by size, declared MIME, and magic bytes, but EXIF/metadata stripping is not implemented.
-- **Email confirmation disabled:** Configured for low-friction campus onboarding during the challenge; mitigated by Postgres rate limits, hourly DB triggers, active-account RLS checks, and admin suspension.
+- **Email confirmation requirement for Google OAuth:** Email confirmation was disabled for early challenge testing, but **must be enabled** in Supabase before enabling Google OAuth in production to keep account auto-linking safe.
 - **Live paths tested manually only:** Automated Vitest tests (`tests/unit/*`) mock Supabase and Gemini clients. End-to-end flows against hosted Supabase, Postgres RLS/RPCs, Vercel runtime, and live Gemini API responses are verified manually rather than in automated CI integration tests.

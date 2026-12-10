@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useActionState } from "react";
+import { GoogleAuthButton } from "@/components/auth/google-auth-button";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
@@ -11,31 +12,51 @@ import { loginAction, type AuthFormState } from "@/lib/auth/actions";
 interface LoginFormProps {
   nextPath: string;
   suspendedNotice?: boolean;
+  oauthErrorNotice?: boolean;
 }
 
 const INITIAL_STATE: AuthFormState = {};
 
-export function LoginForm({ nextPath, suspendedNotice = false }: LoginFormProps) {
+export function LoginForm({
+  nextPath,
+  suspendedNotice = false,
+  oauthErrorNotice = false,
+}: LoginFormProps) {
   const [state, formAction, isPending] = useActionState(loginAction, INITIAL_STATE);
 
   const emailError = state.fieldErrors?.email?.[0];
   const passwordError = state.fieldErrors?.password?.[0];
 
   return (
-    <form action={formAction} noValidate className="space-y-4">
-      <input type="hidden" name="next" value={nextPath} />
-
+    <div className="space-y-5">
       {suspendedNotice && !state.error && (
         <Alert variant="error" title="Account suspended">
           Your account is currently suspended. Contact an administrator for assistance.
         </Alert>
       )}
 
-      {state.error && (
-        <Alert variant="error" title="Sign-in failed">
-          {state.error}
+      {oauthErrorNotice && !state.error && (
+        <Alert variant="error" title="Google sign-in failed">
+          Could not complete Google sign-in. Please try again or sign in with email and password.
         </Alert>
       )}
+
+      <GoogleAuthButton nextPath={nextPath} />
+
+      <div className="relative flex items-center" role="separator" aria-label="or">
+        <div className="h-px flex-1 bg-border" />
+        <span className="px-3 text-xs font-medium uppercase tracking-wider text-muted">or</span>
+        <div className="h-px flex-1 bg-border" />
+      </div>
+
+      <form action={formAction} noValidate className="space-y-4">
+        <input type="hidden" name="next" value={nextPath} />
+
+        {state.error && (
+          <Alert variant="error" title="Sign-in failed">
+            {state.error}
+          </Alert>
+        )}
 
       <Field label="Email address" htmlFor="login-email" error={emailError} required>
         <Input
@@ -88,5 +109,6 @@ export function LoginForm({ nextPath, suspendedNotice = false }: LoginFormProps)
         </Link>
       </p>
     </form>
+    </div>
   );
 }

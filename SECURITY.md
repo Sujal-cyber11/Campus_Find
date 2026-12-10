@@ -4,11 +4,13 @@ CampusFind is designed with defense-in-depth across Next.js server boundaries, P
 
 ## Implemented Controls
 
-- **Authentication & Role Enforcement (`src/lib/auth/session.ts`):**
-  - Uses cookie-based SSR sessions via `@supabase/ssr` and `supabase.auth.getUser()` (never `getSession()`) for server-side authorization.
+- **Authentication & Role Enforcement (`src/lib/auth/session.ts`, `src/app/auth/callback/route.ts`):**
+  - Supports **Continue with Google** (Supabase Auth PKCE OAuth flow) and email + password via `@supabase/ssr`.
+  - Uses cookie-based SSR sessions and `supabase.auth.getUser()` (never `getSession()`) for server-side authorization.
   - `requireActiveUser()` and `requireAdmin()` query `public.profiles` (`role`, `account_status`) from Postgres on every call rather than trusting JWT metadata or client inputs.
-  - Role promotion is restricted to manual SQL administration; triggers block client/API updates to `profiles.role` and self-updates to `profiles.account_status`.
-- **Database RLS & Transition Integrity (`supabase/migrations/0001`–`0007`):**
+  - Role promotion is restricted to manual SQL administration; `handle_new_user()` (`0008_oauth_display_name.sql`) normalizes OAuth display names (`display_name` / `full_name` / `name`) while hardcoding `role = 'user'` and `account_status = 'active'` regardless of metadata. Triggers block client/API updates to `profiles.role` and self-updates to `profiles.account_status`.
+  - **OAuth Redirect & Linking Safety:** `googleSignInAction` builds `redirectTo` exclusively from `NEXT_PUBLIC_SITE_URL` (never request headers), `/auth/callback` validates `next` with `getSafeRedirectPath()` and returns `Cache-Control: no-store`, and manual identity linking is never performed. **Supabase Auth must have "Confirm email" enabled before turning on the Google provider** so unverified email signups cannot auto-link to a Google account with the same address.
+- **Database RLS & Transition Integrity (`supabase/migrations/0001`–`0008`):**
   - RLS is enabled (deny-by-default) on all 9 tables (`profiles`, `reports`, `report_private_details`, `claims`, `matches`, `notifications`, `flags`, `rate_limits`, `audit_log`).
   - Public browse/search queries read only from `public_reports_v` (`security_invoker = true`), which excludes private details, private photo paths, expired/rejected reports, and reports older than 60 days.
   - Direct client/action updates to `reports.status` and `claims.status` are blocked by SQL triggers; state changes execute exclusively through `SECURITY DEFINER` RPCs (`SET search_path = ''`, fully qualified identifiers).
@@ -28,6 +30,6 @@ CampusFind is designed with defense-in-depth across Next.js server boundaries, P
 
 1. **Image EXIF / metadata is not stripped:** Uploaded JPEG, PNG, and WebP photos are validated by size, MIME, and magic bytes, but EXIF metadata stripping is not implemented.
 2. **Content-Security-Policy (CSP) header is not yet configured:** [next.config.ts](next.config.ts) sets `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `X-Frame-Options: DENY`, `Permissions-Policy`, and `poweredByHeader: false`, but does not yet set a `Content-Security-Policy` header.
-3. **Email confirmation disabled on auth signup:** Disabled to streamline campus testing during the challenge; mitigated by rate limits, active-account RLS enforcement, and admin suspension.
+3. **Email confirmation before Google OAuth:** Email confirmation was initially disabled for challenge email/password onboarding, **but Supabase Auth MUST have "Confirm email" enabled before the Google OAuth provider is turned on** to prevent unverified email accounts from auto-linking with a verified Google login.
 4. **Supabase Auth direct endpoints:** App-level `consume_rate_limit` protects Next.js Server Actions, while direct calls to hosted Supabase Auth endpoints are governed by Supabase's own built-in rate limits (and Postgres `BEFORE INSERT` triggers protect table mutations).
 5. **Automated tests use mocks:** Vitest unit test suites mock Supabase and `@google/genai`. Live Supabase RLS isolation (`supabase/tests/rls_isolation.sql`), hosted uploads, signed URLs, and live Gemini calls require verification against hosted instances.

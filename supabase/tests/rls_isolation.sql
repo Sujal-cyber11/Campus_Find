@@ -25,6 +25,15 @@ DECLARE
   v_handover_method text;
   v_snap    text;
   v_i       integer;
+
+  v_oauth_full_name uuid := '55555555-5555-4555-8555-555555555551';
+  v_oauth_short     uuid := '55555555-5555-4555-8555-555555555552';
+  v_oauth_long      uuid := '55555555-5555-4555-8555-555555555553';
+  v_oauth_spaces    uuid := '55555555-5555-4555-8555-555555555554';
+  v_oauth_admin_try uuid := '55555555-5555-4555-8555-555555555555';
+  v_prof_name       text;
+  v_prof_role       text;
+  v_prof_status     text;
 BEGIN
   -- Setup: create 3 ordinary users and 1 admin in auth.users (triggers handle_new_user)
   INSERT INTO auth.users (
@@ -534,6 +543,72 @@ BEGIN
     RAISE EXCEPTION 'FAIL: suspended user inserted claim';
   END IF;
   RAISE NOTICE 'PASS: suspended user blocked from inserting reports, claims, and flags';
+
+  -- ============================================================================
+  -- CHECK 12: handle_new_user OAuth display_name normalization & role safety (0008)
+  -- ============================================================================
+  RESET ROLE;
+  PERFORM pg_catalog.set_config('request.jwt.claims', '', true);
+
+  INSERT INTO auth.users (
+    id, instance_id, aud, role, email, encrypted_password, email_confirmed_at,
+    raw_app_meta_data, raw_user_meta_data, created_at, updated_at
+  )
+  VALUES
+    (v_oauth_full_name, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
+     'oauth-full@example.invalid', '', pg_catalog.now(),
+     '{"provider":"google","providers":["google"]}'::jsonb,
+     '{"full_name":"Priya Verma"}'::jsonb,
+     pg_catalog.now(), pg_catalog.now()),
+    (v_oauth_short, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
+     'oauth-short@example.invalid', '', pg_catalog.now(),
+     '{"provider":"google","providers":["google"]}'::jsonb,
+     '{"name":"A"}'::jsonb,
+     pg_catalog.now(), pg_catalog.now()),
+    (v_oauth_long, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
+     'oauth-long@example.invalid', '', pg_catalog.now(),
+     '{"provider":"google","providers":["google"]}'::jsonb,
+     pg_catalog.jsonb_build_object('full_name', pg_catalog.repeat('X', 200)),
+     pg_catalog.now(), pg_catalog.now()),
+    (v_oauth_spaces, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
+     'oauth-spaces@example.invalid', '', pg_catalog.now(),
+     '{"provider":"google","providers":["google"]}'::jsonb,
+     '{"display_name":"  Rohan   Kumar   Gupta  "}'::jsonb,
+     pg_catalog.now(), pg_catalog.now()),
+    (v_oauth_admin_try, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
+     'oauth-admin-try@example.invalid', '', pg_catalog.now(),
+     '{"provider":"google","providers":["google"]}'::jsonb,
+     '{"full_name":"Sneha Nair","role":"admin","account_status":"suspended"}'::jsonb,
+     pg_catalog.now(), pg_catalog.now());
+
+  SELECT p.display_name, p.role, p.account_status INTO v_prof_name, v_prof_role, v_prof_status
+  FROM public.profiles p WHERE p.id = v_oauth_full_name;
+  IF v_prof_name <> 'Priya Verma' OR v_prof_role <> 'user' OR v_prof_status <> 'active' THEN
+    RAISE EXCEPTION 'FAIL: full_name OAuth profile mismatch (%, %, %)', v_prof_name, v_prof_role, v_prof_status;
+  END IF;
+
+  SELECT p.display_name INTO v_prof_name FROM public.profiles p WHERE p.id = v_oauth_short;
+  IF v_prof_name <> 'Student' THEN
+    RAISE EXCEPTION 'FAIL: 1-char OAuth name did not fall back to Student (got %)', v_prof_name;
+  END IF;
+
+  SELECT p.display_name INTO v_prof_name FROM public.profiles p WHERE p.id = v_oauth_long;
+  IF pg_catalog.char_length(v_prof_name) <> 60 THEN
+    RAISE EXCEPTION 'FAIL: 200-char OAuth name was not truncated to 60 chars (got %)', pg_catalog.char_length(v_prof_name);
+  END IF;
+
+  SELECT p.display_name INTO v_prof_name FROM public.profiles p WHERE p.id = v_oauth_spaces;
+  IF v_prof_name <> 'Rohan Kumar Gupta' THEN
+    RAISE EXCEPTION 'FAIL: whitespace OAuth name not normalized cleanly (got %)', v_prof_name;
+  END IF;
+
+  SELECT p.display_name, p.role, p.account_status INTO v_prof_name, v_prof_role, v_prof_status
+  FROM public.profiles p WHERE p.id = v_oauth_admin_try;
+  IF v_prof_name <> 'Sneha Nair' OR v_prof_role <> 'user' OR v_prof_status <> 'active' THEN
+    RAISE EXCEPTION 'FAIL: metadata role=admin escalated or status changed (%, %, %)', v_prof_name, v_prof_role, v_prof_status;
+  END IF;
+
+  RAISE NOTICE 'PASS: handle_new_user normalizes OAuth names (full_name, 1-char, 200-char, whitespace) and ignores metadata role';
 END $$;
 
 ROLLBACK;

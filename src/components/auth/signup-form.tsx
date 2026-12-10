@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useActionState } from "react";
+import { GoogleAuthButton } from "@/components/auth/google-auth-button";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
@@ -22,14 +23,23 @@ export function SignupForm({ nextPath }: SignupFormProps) {
   const passwordError = state.fieldErrors?.password?.[0];
 
   return (
-    <form action={formAction} noValidate className="space-y-4">
-      <input type="hidden" name="next" value={nextPath} />
+    <div className="space-y-5">
+      <GoogleAuthButton nextPath={nextPath} />
 
-      {state.error && (
-        <Alert variant="error" title="Could not create account">
-          {state.error}
-        </Alert>
-      )}
+      <div className="relative flex items-center" role="separator" aria-label="or">
+        <div className="h-px flex-1 bg-border" />
+        <span className="px-3 text-xs font-medium uppercase tracking-wider text-muted">or</span>
+        <div className="h-px flex-1 bg-border" />
+      </div>
+
+      <form action={formAction} noValidate className="space-y-4">
+        <input type="hidden" name="next" value={nextPath} />
+
+        {state.error && (
+          <Alert variant="error" title="Could not create account">
+            {state.error}
+          </Alert>
+        )}
 
       <Field
         label="Display name"
@@ -107,5 +117,6 @@ export function SignupForm({ nextPath }: SignupFormProps) {
         </Link>
       </p>
     </form>
+    </div>
   );
 }

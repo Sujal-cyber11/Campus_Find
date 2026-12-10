@@ -4,6 +4,7 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { getSafeRedirectPath } from "@/lib/auth/redirect";
 import { loginSchema, signupSchema } from "@/lib/auth/validation";
+import { getPublicEnv } from "@/lib/env";
 import { readFormString as readStringField } from "@/lib/forms/form-data";
 import {
   consumeRateLimit,
@@ -23,7 +24,7 @@ const AUTH_LIMIT = 10;
 const AUTH_WINDOW_SECONDS = 900;
 
 function logSupabaseAuthError(
-  action: "signup" | "login",
+  action: "signup" | "login" | "oauth",
   error: { status?: number; code?: string; name?: string } | null,
 ): void {
   if (!error) {
@@ -182,6 +183,74 @@ export async function loginAction(
 
   const target = getSafeRedirectPath(readStringField(formData, "next"));
   redirect(target);
+}
+
+/**
+ * Start Google OAuth sign-in via Supabase Auth, enforcing fail-closed IP rate limiting
+ * and building redirectTo exclusively from NEXT_PUBLIC_SITE_URL.
+ */
+export async function googleSignInAction(
+  _prevState: AuthFormState,
+  formData: FormData,
+): Promise<AuthFormState> {
+  void _prevState;
+
+  const headerStore = await headers();
+  const clientIp = extractClientIp(headerStore);
+
+  try {
+    const rateLimit = await consumeRateLimit(
+      `auth:oauth:ip:${clientIp}`,
+      AUTH_LIMIT,
+      AUTH_WINDOW_SECONDS,
+    );
+    if (!rateLimit.allowed) {
+      return {
+        error: "Too many sign-in attempts. Please wait 15 minutes and try again.",
+      };
+    }
+  } catch (err) {
+    if (err instanceof RateLimitUnavailableError) {
+      return {
+        error: "Authentication is temporarily unavailable. Please try again later.",
+      };
+    }
+    return {
+      error: "Authentication is temporarily unavailable. Please try again later.",
+    };
+  }
+
+  let callbackUrl: URL;
+  let supabase;
+  try {
+    const { NEXT_PUBLIC_SITE_URL } = getPublicEnv();
+    const safeNext = getSafeRedirectPath(readStringField(formData, "next"));
+    callbackUrl = new URL("/auth/callback", NEXT_PUBLIC_SITE_URL);
+    callbackUrl.searchParams.set("next", safeNext);
+    supabase = await createSupabaseServerClient();
+  } catch {
+    return {
+      error: "Authentication is not configured yet. Please try again later.",
+    };
+  }
+
+  // Account-linking safety: Do NOT link or merge identities manually.
+  // Supabase Auth must have "Confirm email" enabled before turning on Google OAuth.
+  const { data, error } = await supabase.auth.signInWithOAuth({
+    provider: "google",
+    options: {
+      redirectTo: callbackUrl.toString(),
+    },
+  });
+
+  if (error || !data?.url) {
+    logSupabaseAuthError("oauth", error);
+    return {
+      error: "Could not start Google sign-in right now. Please try again.",
+    };
+  }
+
+  redirect(data.url);
 }
 
 /**
