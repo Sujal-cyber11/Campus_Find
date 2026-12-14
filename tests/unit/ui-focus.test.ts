@@ -43,16 +43,21 @@ describe("form control focus-visible styling", () => {
     assertVisibleKeyboardFocus(classMatch);
   });
 
-  it("renders the report photo file input with focus-visible ring and without bare focus:outline-none", () => {
+  it("renders the report photo action buttons with focus-visible rings and without bare focus:outline-none", () => {
     const html = renderToStaticMarkup(
       createElement(LostReportForm, {
         todayIso: "2026-12-14",
         minDateIso: "2026-09-15",
       }),
     );
-    const fileInputMatch = html.match(/<input[^>]*id="report-photo"[^>]*>/)?.[0];
-    expect(fileInputMatch).toBeDefined();
-    const classMatch = fileInputMatch?.match(/class="([^"]+)"/)?.[1];
-    assertVisibleKeyboardFocus(classMatch);
+    for (const buttonId of ["report-photo-camera-btn", "report-photo-gallery-btn"]) {
+      const btnMatch = html.match(new RegExp(`<button[^>]*id="${buttonId}"[^>]*>`))?.[0];
+      expect(btnMatch).toBeDefined();
+      const classMatch = btnMatch?.match(/class="([^"]+)"/)?.[1];
+      expect(classMatch).toContain("focus-visible:ring-2");
+      expect(classMatch).toContain("focus-visible:ring-focus");
+      expect(classMatch).toContain("focus-visible:ring-offset-2");
+      expect(classMatch).not.toMatch(/(?:^|\s)focus:outline-none(?:\s|$)/);
+    }
   });
 });

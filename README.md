@@ -17,7 +17,7 @@ CampusFind gives students a single searchable directory for lost and found repor
 ## Features
 
 - **Public Browse & Search:** Visitors browse and filter active lost/found listings by text query, category, campus zone, and incident date without logging in (`/browse`, `/reports/[id]`).
-- **Privacy-First Reporting & Uploads:** Authenticated students post lost or found reports (`/reports/new`). Photos are validated server-side (`<= 4 MB`, MIME + magic-byte checks, `sharp` re-encoding to apply EXIF orientation and strip metadata, server-generated UUID filenames). `id_card` and `wallet_cards` photos go to a private storage bucket accessible only via short-lived owner/admin signed URLs.
+- **Privacy-First Reporting & Uploads:** Authenticated students post lost or found reports (`/reports/new`) via camera capture or gallery upload (`src/lib/uploads/compress-client.ts` compresses photos in the browser before upload). The server still validates (`<= 4 MB`, MIME + magic-byte checks), re-encodes with `sharp` to apply EXIF orientation and strip metadata, and stores files under server-generated UUID paths. `id_card` and `wallet_cards` photos go to a private storage bucket accessible only via short-lived owner/admin signed URLs.
 - **Optional Gemini AI Assistance:**
   - *Suggest from photo* (`/api/gemini/describe`, 8s timeout) and *Improve my description* (`/api/gemini/improve`, 6s timeout) require manual review and clicking **Apply** before filling form fields.
   - ID card and wallet photos are blocked from being sent to Gemini.

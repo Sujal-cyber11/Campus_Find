@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useEffect, useState } from "react";
+import { useActionState, useEffect, useRef, useState } from "react";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -24,10 +24,16 @@ import {
   type ReportCategory,
   type ReportType,
 } from "@/lib/reports/constants";
+import {
+  compressImageFile,
+  isTotalPayloadWithinLimit,
+  MAX_PHOTOS_PER_REPORT,
+  PAYLOAD_TOO_LARGE_MESSAGE,
+  prepareSelectedPhoto,
+} from "@/lib/uploads/compress-client";
 import { cn } from "@/lib/utils";
 
-const MAX_PHOTO_BYTES_UX = 4 * 1024 * 1024;
-const ALLOWED_MIME_UX = new Set(["image/jpeg", "image/png", "image/webp"]);
+const PHOTO_ACCEPT_TYPES = "image/jpeg,image/png,image/webp,image/*";
 
 const FIELD_FOCUS_ORDER: Array<{ field: ReportFormField; elementId: string }> = [
   { field: "category", elementId: "report-category" },
@@ -36,7 +42,7 @@ const FIELD_FOCUS_ORDER: Array<{ field: ReportFormField; elementId: string }> = 
   { field: "location_code", elementId: "report-location" },
   { field: "location_detail", elementId: "report-location-detail" },
   { field: "incident_date", elementId: "report-incident-date" },
-  { field: "photo", elementId: "report-photo" },
+  { field: "photo", elementId: "report-photo-camera-btn" },
   { field: "handover_method", elementId: "report-handover-method-direct" },
   { field: "handover_note", elementId: "report-handover-note" },
   { field: "private_notes", elementId: "report-private-notes" },
@@ -77,11 +83,6 @@ export function ReportFormShell({
   todayIso,
   minDateIso,
 }: ReportFormShellProps) {
-  const [state, formAction, isPending] = useActionState(
-    createReportAction,
-    INITIAL_STATE,
-  );
-
   const [category, setCategory] = useState<string>("");
   const [title, setTitle] = useState<string>("");
   const [description, setDescription] = useState<string>("");
@@ -94,23 +95,72 @@ export function ReportFormShell({
 
   const [selectedPhotoFile, setSelectedPhotoFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [previewName, setPreviewName] = useState<string>("");
+  const [photoStatus, setPhotoStatus] = useState<string>("");
+  const [isCompressingPhoto, setIsCompressingPhoto] = useState(false);
   const [clientPhotoError, setClientPhotoError] = useState<string | undefined>(
     undefined,
   );
+
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+  const galleryInputRef = useRef<HTMLInputElement>(null);
+  const photoSelectionSeqRef = useRef(0);
+  const previewUrlRef = useRef<string | null>(null);
 
   const [aiSuggestion, setAiSuggestion] = useState<AiSuggestion | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
   const [isSuggestingPhoto, setIsSuggestingPhoto] = useState(false);
   const [isImprovingText, setIsImprovingText] = useState(false);
 
+  function estimateCurrentTextBytes(): number {
+    return (
+      (type.length +
+        category.length +
+        title.length +
+        description.length +
+        locationCode.length +
+        locationDetail.length +
+        incidentDate.length +
+        privateNotes.length +
+        handoverNote.length +
+        handoverMethod.length) *
+      2
+    );
+  }
+
+  const [state, formAction, isPending] = useActionState(
+    async (
+      prevState: CreateReportFormState,
+      formData: FormData,
+    ): Promise<CreateReportFormState> => {
+      if (selectedPhotoFile) {
+        const textBytes = estimateCurrentTextBytes();
+        if (!isTotalPayloadWithinLimit(selectedPhotoFile.size, textBytes)) {
+          return {
+            error: "Please fix the highlighted fields before submitting.",
+            fieldErrors: { photo: [PAYLOAD_TOO_LARGE_MESSAGE] },
+          };
+        }
+        formData.set("photo", selectedPhotoFile, selectedPhotoFile.name);
+      } else {
+        formData.delete("photo");
+      }
+      return createReportAction(prevState, formData);
+    },
+    INITIAL_STATE,
+  );
+
+  useEffect(() => {
+    previewUrlRef.current = previewUrl;
+  }, [previewUrl]);
+
   useEffect(() => {
     return () => {
-      if (previewUrl) {
-        URL.revokeObjectURL(previewUrl);
+      photoSelectionSeqRef.current += 1;
+      if (previewUrlRef.current) {
+        URL.revokeObjectURL(previewUrlRef.current);
       }
     };
-  }, [previewUrl]);
+  }, []);
 
   useEffect(() => {
     if (!state.fieldErrors) {
@@ -145,37 +195,75 @@ export function ReportFormShell({
   const handoverNoteError = state.fieldErrors?.handover_note?.[0];
   const privateNotesError = state.fieldErrors?.private_notes?.[0];
 
-  function handlePhotoChange(event: React.ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
+  function handleRemovePhoto() {
+    photoSelectionSeqRef.current += 1;
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+      previewUrlRef.current = null;
+    }
+    setSelectedPhotoFile(null);
+    setPreviewUrl(null);
+    setPhotoStatus("");
+    setClientPhotoError(undefined);
     setAiError(null);
+    if (aiSuggestion?.source === "photo") {
+      setAiSuggestion(null);
+    }
+  }
+
+  async function handlePhotoChange(event: React.ChangeEvent<HTMLInputElement>) {
+    const pickedFiles = event.target.files;
+    const file = pickedFiles?.[0];
+    event.target.value = "";
+    setAiError(null);
+
     if (!file) {
-      setSelectedPhotoFile(null);
-      setPreviewUrl(null);
-      setPreviewName("");
-      setClientPhotoError(undefined);
       return;
     }
 
-    if (!ALLOWED_MIME_UX.has(file.type)) {
-      setSelectedPhotoFile(null);
-      setPreviewUrl(null);
-      setPreviewName("");
-      setClientPhotoError("Only JPEG, PNG, and WebP images are supported.");
+    if (pickedFiles.length > MAX_PHOTOS_PER_REPORT) {
+      setClientPhotoError("Only 1 photo can be attached per report.");
       return;
     }
 
-    if (file.size > MAX_PHOTO_BYTES_UX) {
+    const seq = ++photoSelectionSeqRef.current;
+    setIsCompressingPhoto(true);
+    setPhotoStatus("Preparing photo...");
+    setClientPhotoError(undefined);
+
+    const outcome = await prepareSelectedPhoto({
+      file,
+      textBytes: estimateCurrentTextBytes(),
+      previousPreviewUrl: previewUrlRef.current,
+      deps: {
+        compress: compressImageFile,
+        createObjectUrl: (f) => URL.createObjectURL(f),
+        revokeObjectUrl: (url) => URL.revokeObjectURL(url),
+      },
+    });
+
+    if (seq !== photoSelectionSeqRef.current) {
+      if (outcome.ok) {
+        URL.revokeObjectURL(outcome.previewUrl);
+      }
+      return;
+    }
+
+    setIsCompressingPhoto(false);
+    previewUrlRef.current = outcome.ok ? outcome.previewUrl : null;
+
+    if (!outcome.ok) {
       setSelectedPhotoFile(null);
       setPreviewUrl(null);
-      setPreviewName("");
-      setClientPhotoError("Photo must be 4 MB or smaller.");
+      setPhotoStatus("");
+      setClientPhotoError(outcome.errorMessage);
       return;
     }
 
     setClientPhotoError(undefined);
-    setSelectedPhotoFile(file);
-    setPreviewName(file.name);
-    setPreviewUrl(URL.createObjectURL(file));
+    setSelectedPhotoFile(outcome.file);
+    setPreviewUrl(outcome.previewUrl);
+    setPhotoStatus(outcome.statusMessage);
   }
 
   async function handleSuggestFromPhoto() {
@@ -516,36 +604,93 @@ export function ReportFormShell({
 
         <Field
           label={isFound ? "Item photo" : "Item photo (optional)"}
-          htmlFor="report-photo"
-          hint="JPEG, PNG, or WebP up to 4 MB. ID card and wallet photos are stored privately."
+          htmlFor="report-photo-camera-btn"
+          hint="Take a photo or choose JPEG, PNG, or WebP (max 1 photo). Photos are compressed before upload, and ID card or wallet photos stay private."
           error={photoError}
           required={isFound}
         >
           <input
-            id="report-photo"
-            name="photo"
+            ref={cameraInputRef}
+            id="report-photo-camera"
             type="file"
-            accept="image/jpeg,image/png,image/webp"
-            required={isFound}
+            accept={PHOTO_ACCEPT_TYPES}
+            capture="environment"
+            tabIndex={-1}
+            aria-hidden="true"
             onChange={handlePhotoChange}
-            aria-invalid={photoError ? true : undefined}
-            aria-describedby={buildDescribedBy(
-              "report-photo",
-              true,
-              Boolean(photoError),
-            )}
-            className="block min-h-11 w-full cursor-pointer rounded-xl border border-border bg-surface px-3 py-2 text-sm text-ink file:mr-3 file:rounded-lg file:border-0 file:bg-subtle file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-navy hover:file:bg-border/60 focus:border-focus focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2"
+            className="sr-only"
           />
+          <input
+            ref={galleryInputRef}
+            id="report-photo-gallery"
+            type="file"
+            accept={PHOTO_ACCEPT_TYPES}
+            tabIndex={-1}
+            aria-hidden="true"
+            onChange={handlePhotoChange}
+            className="sr-only"
+          />
+
+          <div className="flex flex-wrap gap-2.5">
+            <Button
+              id="report-photo-camera-btn"
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={isCompressingPhoto || isPending}
+              aria-describedby={buildDescribedBy(
+                "report-photo-camera-btn",
+                true,
+                Boolean(photoError),
+              )}
+              onClick={() => cameraInputRef.current?.click()}
+              className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2"
+            >
+              Take a photo
+            </Button>
+            <Button
+              id="report-photo-gallery-btn"
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={isCompressingPhoto || isPending}
+              aria-describedby={buildDescribedBy(
+                "report-photo-camera-btn",
+                true,
+                Boolean(photoError),
+              )}
+              onClick={() => galleryInputRef.current?.click()}
+              className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2"
+            >
+              Choose from gallery
+            </Button>
+          </div>
+
+          <p aria-live="polite" className="mt-2 min-h-4 text-xs font-medium text-muted">
+            {photoStatus}
+          </p>
+
           {previewUrl && (
-            <div className="mt-3 overflow-hidden rounded-xl border border-border bg-subtle p-2">
+            <div className="mt-3 space-y-2 overflow-hidden rounded-xl border border-border bg-subtle p-2">
               {/* eslint-disable-next-line @next/next/no-img-element -- Client-side blob: URL preview before upload */}
               <img
                 src={previewUrl}
-                alt={previewName ? `Preview of ${previewName}` : "Selected item preview"}
+                alt="Selected item preview"
                 width={640}
                 height={360}
                 className="max-h-56 w-auto rounded-lg object-contain"
               />
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                aria-label="Remove selected photo"
+                disabled={isCompressingPhoto || isPending}
+                onClick={handleRemovePhoto}
+                className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2"
+              >
+                Remove photo
+              </Button>
             </div>
           )}
         </Field>
@@ -559,7 +704,11 @@ export function ReportFormShell({
                 size="sm"
                 loading={isSuggestingPhoto}
                 disabled={
-                  !selectedPhotoFile || isSuggestingPhoto || isImprovingText || isPending
+                  !selectedPhotoFile ||
+                  isCompressingPhoto ||
+                  isSuggestingPhoto ||
+                  isImprovingText ||
+                  isPending
                 }
                 onClick={handleSuggestFromPhoto}
               >
@@ -766,6 +915,7 @@ export function ReportFormShell({
             variant={isFound ? "found" : "lost"}
             size="lg"
             loading={isPending}
+            disabled={isCompressingPhoto || isPending}
           >
             {isPending
               ? "Submitting..."
