@@ -92,6 +92,7 @@ Run the SQL scripts in Supabase SQL Editor in exact numeric order:
 6. `supabase/migrations/0006_storage.sql`
 7. `supabase/migrations/0007_handover_method.sql`
 8. `supabase/migrations/0008_oauth_display_name.sql`
+9. `supabase/migrations/0009_browse_indexes.sql`
 
 To verify RLS and trigger isolation in Supabase (wrapped in `BEGIN ... ROLLBACK`), run:
 - `supabase/tests/rls_isolation.sql`

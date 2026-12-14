@@ -45,6 +45,7 @@ export function ItemCard({
               alt={`${typeLabel} item: ${title}`}
               width={480}
               height={300}
+              sizes="(max-width: 639px) 100vw, (max-width: 1023px) 50vw, 360px"
               className="h-full w-full object-cover"
             />
           ) : (

@@ -534,7 +534,7 @@ export function ReportFormShell({
               true,
               Boolean(photoError),
             )}
-            className="block min-h-11 w-full cursor-pointer rounded-xl border border-border bg-surface px-3 py-2 text-sm text-ink file:mr-3 file:rounded-lg file:border-0 file:bg-subtle file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-navy hover:file:bg-border/60 focus:border-focus focus:outline-none"
+            className="block min-h-11 w-full cursor-pointer rounded-xl border border-border bg-surface px-3 py-2 text-sm text-ink file:mr-3 file:rounded-lg file:border-0 file:bg-subtle file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-navy hover:file:bg-border/60 focus:border-focus focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2"
           />
           {previewUrl && (
             <div className="mt-3 overflow-hidden rounded-xl border border-border bg-subtle p-2">

@@ -609,6 +609,26 @@ BEGIN
   END IF;
 
   RAISE NOTICE 'PASS: handle_new_user normalizes OAuth names (full_name, 1-char, 200-char, whitespace) and ignores metadata role';
+
+  -- ============================================================================
+  -- CHECK 13: browse, homepage, and expiry partial indexes exist (0009)
+  -- ============================================================================
+  SELECT pg_catalog.count(*) INTO v_cnt
+  FROM pg_catalog.pg_indexes
+  WHERE schemaname = 'public'
+    AND tablename = 'reports'
+    AND indexname IN (
+      'idx_reports_public_type_recent',
+      'idx_reports_public_location',
+      'idx_reports_public_incident_date',
+      'idx_reports_expire_match_status_created'
+    );
+
+  IF v_cnt <> 4 THEN
+    RAISE EXCEPTION 'FAIL: expected 4 browse/expiry partial indexes on public.reports, found %', v_cnt;
+  END IF;
+
+  RAISE NOTICE 'PASS: browse, recent-listings, and expiry partial indexes exist on public.reports';
 END $$;
 
 ROLLBACK;

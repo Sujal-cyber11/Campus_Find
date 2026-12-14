@@ -158,6 +158,7 @@ async function ReportDetailContent({
                 alt={`${typeLabel} item: ${report.title}`}
                 width={800}
                 height={500}
+                sizes="(max-width: 1023px) 100vw, 660px"
                 className="h-full w-full object-cover"
               />
             ) : (

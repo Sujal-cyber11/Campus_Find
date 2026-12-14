@@ -1,5 +1,3 @@
-"use client";
-
 import { ReportFormShell } from "@/components/reports/report-form-shared";
 
 interface LostReportFormProps {
