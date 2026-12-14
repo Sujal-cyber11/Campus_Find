@@ -3,7 +3,6 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { getSafeRedirectPath } from "@/lib/auth/redirect";
-import { loginSchema, signupSchema } from "@/lib/auth/validation";
 import { getPublicEnv } from "@/lib/env";
 import { readFormString as readStringField } from "@/lib/forms/form-data";
 import {
@@ -13,176 +12,27 @@ import {
 } from "@/lib/rate-limit/limiter";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
-export type AuthFieldName = "displayName" | "email" | "password";
-
 export interface AuthFormState {
   error?: string;
-  fieldErrors?: Partial<Record<AuthFieldName, string[]>>;
 }
 
 const AUTH_LIMIT = 10;
 const AUTH_WINDOW_SECONDS = 900;
 
-function logSupabaseAuthError(
-  action: "signup" | "login" | "oauth",
+function logSupabaseOAuthError(
   error: { status?: number; code?: string; name?: string } | null,
 ): void {
   if (!error) {
     return;
   }
   console.error(
-    `[auth:${action}]`,
+    "[auth:oauth]",
     JSON.stringify({
       status: error.status ?? null,
       code: error.code ?? null,
       name: error.name ?? null,
     }),
   );
-}
-
-/**
- * Register a new student account via Supabase Auth, storing display_name in user metadata
- * so the handle_new_user database trigger creates the profile row.
- */
-export async function signupAction(
-  _prevState: AuthFormState,
-  formData: FormData,
-): Promise<AuthFormState> {
-  const parsed = signupSchema.safeParse({
-    displayName: readStringField(formData, "displayName"),
-    email: readStringField(formData, "email"),
-    password: readStringField(formData, "password"),
-  });
-
-  if (!parsed.success) {
-    return {
-      fieldErrors: parsed.error.flatten().fieldErrors,
-    };
-  }
-
-  const headerStore = await headers();
-  const clientIp = extractClientIp(headerStore);
-
-  try {
-    const rateLimit = await consumeRateLimit(
-      `auth:signup:ip:${clientIp}`,
-      AUTH_LIMIT,
-      AUTH_WINDOW_SECONDS,
-    );
-    if (!rateLimit.allowed) {
-      return {
-        error: "Too many sign-up attempts. Please wait 15 minutes and try again.",
-      };
-    }
-  } catch (err) {
-    if (err instanceof RateLimitUnavailableError) {
-      return { error: "Authentication is temporarily unavailable. Please try again later." };
-    }
-    return { error: "Authentication is temporarily unavailable. Please try again later." };
-  }
-
-  let supabase;
-  try {
-    supabase = await createSupabaseServerClient();
-  } catch {
-    return { error: "Authentication is not configured yet. Please try again later." };
-  }
-
-  const { data, error } = await supabase.auth.signUp({
-    email: parsed.data.email,
-    password: parsed.data.password,
-    options: {
-      data: {
-        display_name: parsed.data.displayName,
-      },
-    },
-  });
-
-  if (error || !data.user) {
-    logSupabaseAuthError("signup", error);
-    // Generic message so account existence cannot be enumerated
-    return {
-      error: "Unable to create account with those details. Please check your input or try logging in.",
-    };
-  }
-
-  const target = getSafeRedirectPath(readStringField(formData, "next"));
-  redirect(target);
-}
-
-/**
- * Sign in an existing user with email and password via Supabase Auth.
- */
-export async function loginAction(
-  _prevState: AuthFormState,
-  formData: FormData,
-): Promise<AuthFormState> {
-  const parsed = loginSchema.safeParse({
-    email: readStringField(formData, "email"),
-    password: readStringField(formData, "password"),
-  });
-
-  if (!parsed.success) {
-    return {
-      fieldErrors: parsed.error.flatten().fieldErrors,
-    };
-  }
-
-  const headerStore = await headers();
-  const clientIp = extractClientIp(headerStore);
-
-  try {
-    const rateLimit = await consumeRateLimit(
-      `auth:login:ip:${clientIp}`,
-      AUTH_LIMIT,
-      AUTH_WINDOW_SECONDS,
-    );
-    if (!rateLimit.allowed) {
-      return {
-        error: "Too many sign-in attempts. Please wait 15 minutes and try again.",
-      };
-    }
-  } catch (err) {
-    if (err instanceof RateLimitUnavailableError) {
-      return { error: "Authentication is temporarily unavailable. Please try again later." };
-    }
-    return { error: "Authentication is temporarily unavailable. Please try again later." };
-  }
-
-  let supabase;
-  try {
-    supabase = await createSupabaseServerClient();
-  } catch {
-    return { error: "Authentication is not configured yet. Please try again later." };
-  }
-
-  const { data, error } = await supabase.auth.signInWithPassword({
-    email: parsed.data.email,
-    password: parsed.data.password,
-  });
-
-  if (error || !data.user) {
-    logSupabaseAuthError("login", error);
-    return {
-      error: "Invalid email or password.",
-    };
-  }
-
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("account_status")
-    .eq("id", data.user.id)
-    .single();
-
-  if (profile?.account_status === "suspended") {
-    await supabase.auth.signOut();
-    return {
-      error: "Your account is currently suspended. Contact an administrator.",
-    };
-  }
-
-  const target = getSafeRedirectPath(readStringField(formData, "next"));
-  redirect(target);
 }
 
 /**
@@ -235,7 +85,7 @@ export async function googleSignInAction(
   }
 
   // Account-linking safety: Do NOT link or merge identities manually.
-  // Supabase Auth must have "Confirm email" enabled before turning on Google OAuth.
+  // Keep the Supabase Email provider disabled (Authentication > Providers > Email).
   const { data, error } = await supabase.auth.signInWithOAuth({
     provider: "google",
     options: {
@@ -244,7 +94,7 @@ export async function googleSignInAction(
   });
 
   if (error || !data?.url) {
-    logSupabaseAuthError("oauth", error);
+    logSupabaseOAuthError(error);
     return {
       error: "Could not start Google sign-in right now. Please try again.",
     };

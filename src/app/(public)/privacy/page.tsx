@@ -12,7 +12,7 @@ export const metadata: Metadata = {
 };
 
 const DATA_COLLECTED = [
-  "Account details: your email address and display name when you sign up or sign in.",
+  "Account details: your email address and display name from Google when you sign in.",
   "Reports: item titles, descriptions, category, campus location, incident date, private verification notes, handover notes, and optional item photos.",
   "Ownership claims: private claim evidence you submit to prove ownership of a found item, plus any finder review notes.",
   "Notifications: in-app alerts about potential matches, claim updates, and handover confirmations.",
@@ -28,12 +28,8 @@ const SERVICE_PROVIDERS = [
     role: "Web hosting and serverless delivery.",
   },
   {
-    name: "Brevo",
-    role: "Confirmation and authentication email delivery.",
-  },
-  {
     name: "Google",
-    role: "Optional Google sign-in authentication and the Gemini API for optional AI assistance.",
+    role: "Google sign-in authentication and the Gemini API for optional AI assistance.",
   },
 ] as const;
 

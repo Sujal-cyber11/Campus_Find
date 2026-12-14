@@ -53,7 +53,7 @@ vi.mock("@/lib/env", () => ({
 }));
 
 import { GET as oauthCallbackGet } from "@/app/auth/callback/route";
-import { googleSignInAction } from "@/lib/auth/actions";
+import { googleSignInAction, logoutAction } from "@/lib/auth/actions";
 
 describe("GET /auth/callback", () => {
   beforeEach(() => {
@@ -230,5 +230,42 @@ describe("googleSignInAction", () => {
     expect(res.error).toBe(
       "Could not start Google sign-in right now. Please try again.",
     );
+  });
+
+  it("returns friendly error when auth environment is not configured", async () => {
+    consumeRateLimitMock.mockResolvedValueOnce({
+      allowed: true,
+      remaining: 9,
+      resetAt: "",
+    });
+    getPublicEnvMock.mockImplementationOnce(() => {
+      throw new Error("Missing NEXT_PUBLIC_SITE_URL");
+    });
+
+    const res = await googleSignInAction({}, new FormData());
+    expect(res.error).toBe("Authentication is not configured yet. Please try again later.");
+  });
+});
+
+describe("logoutAction", () => {
+  beforeEach(() => {
+    redirectMock.mockClear();
+    createSupabaseServerClientMock.mockReset();
+  });
+
+  it("signs out through Supabase server client and redirects to /", async () => {
+    const signOutMock = vi.fn().mockResolvedValue({ error: null });
+    createSupabaseServerClientMock.mockResolvedValueOnce({
+      auth: { signOut: signOutMock },
+    });
+
+    await expect(logoutAction()).rejects.toThrow("NEXT_REDIRECT:/");
+    expect(signOutMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("still redirects to / if Supabase client initialization throws", async () => {
+    createSupabaseServerClientMock.mockRejectedValueOnce(new Error("env missing"));
+
+    await expect(logoutAction()).rejects.toThrow("NEXT_REDIRECT:/");
   });
 });

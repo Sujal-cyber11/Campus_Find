@@ -53,14 +53,9 @@ export async function HeaderAuth({ navItems }: HeaderAuthProps) {
             </form>
           </>
         ) : (
-          <>
-            <Button href="/login" variant="secondary" size="sm">
-              Login
-            </Button>
-            <Button href="/signup" variant="primary" size="sm">
-              Sign up
-            </Button>
-          </>
+          <Button href="/login" variant="primary" size="sm">
+            Sign in
+          </Button>
         )}
       </div>
 
@@ -73,11 +68,8 @@ export function HeaderAuthFallback() {
   return (
     <>
       <div className="hidden items-center gap-2 md:flex">
-        <Button href="/login" variant="secondary" size="sm">
-          Login
-        </Button>
-        <Button href="/signup" variant="primary" size="sm">
-          Sign up
+        <Button href="/login" variant="primary" size="sm">
+          Sign in
         </Button>
       </div>
       <div className="md:hidden">

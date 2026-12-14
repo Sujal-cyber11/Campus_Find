@@ -10,7 +10,7 @@ campus-find/
 │   └── ARCHITECTURE.md
 ├── src/
 │   ├── app/
-│   │   ├── (public)/              # /, /browse, /reports/[id], /login, /signup
+│   │   ├── (public)/              # /, /browse, /reports/[id], /login, /privacy, /terms
 │   │   ├── (protected)/           # /reports/new, /dashboard, /notifications
 │   │   ├── (admin)/               # /admin, /admin/flags, /admin/users
 │   │   ├── api/                   # /api/uploads, /api/gemini/*, /api/health
@@ -136,11 +136,11 @@ All tables have `ALTER TABLE ... ENABLE ROW LEVEL SECURITY;` (deny by default). 
 - **SSR Cookies (`@supabase/ssr`):** `createServerClient` in `src/lib/supabase/server.ts` reads/writes `HttpOnly`, `Secure`, `SameSite=Lax` auth cookies. Server Components and Server Actions always call `supabase.auth.getUser()` (never trusting `getSession()` alone).
 - **Middleware (`src/middleware.ts`):** Refreshes auth cookies on every request, sets security headers, enforces auth redirect to `/login` for `/reports/new`, `/dashboard`, `/notifications`, `/admin*`, and redirects non-admins away from `/admin*` (defense in depth alongside server-side guards).
 - **Route Protection Map (Canonical Routes):**
-  - Public: `/`, `/browse?type=lost|found&q=&category=&location=&from=&sort=` (homepage search uses `GET /browse`; nav `"Lost Items"` -> `/browse?type=lost`, `"Found Items"` -> `/browse?type=found`), `/reports/[id]`, `/login`, `/signup`
+  - Public: `/`, `/browse?type=lost|found&q=&category=&location=&from=&sort=` (homepage search uses `GET /browse`; nav `"Lost Items"` -> `/browse?type=lost`, `"Found Items"` -> `/browse?type=found`), `/reports/[id]`, `/login`, `/privacy`, `/terms`
   - Authenticated (`requireActiveUser()`): `/reports/new?type=lost|found`, `/dashboard`, `/notifications`, `/api/uploads`, `/api/gemini/*` (claims are submitted from `/reports/[id]`)
   - Admin (`requireAdmin()`): `/admin`, `/admin/flags`, `/admin/users` (calls `auth.getUser()`, queries `profiles`, enforces `role === 'admin' && account_status === 'active'`).
 - **Service-role (`src/lib/supabase/admin.ts`) Allowed Call Sites:** Strictly limited to: (1) `src/lib/matching/engine.ts` (cross-user active report reads, `matches` upsert, `reports.status -> 'matched'`), (2) `src/lib/notifications/service.ts` (inserting `notifications` rows), and (3) `src/lib/admin/queries.ts` / `actions.ts` only where cross-user auth metadata cannot be served by `SECURITY DEFINER` RPCs. Never used for finder/claimant reads.
-- **Signup & Trade-offs:** Any valid email is accepted (no domain restriction). Email confirmation is disabled for the challenge to keep onboarding frictionless; mitigated by strict rate limiting on signup/mutations, `account_status = 'suspended'` enforcement in RLS, and admin moderation.
+- **Authentication (Google-Only OAuth):** CampusFind uses Google-only sign-in via Supabase Auth PKCE OAuth (`/login`, `/auth/callback`). To use this auth setup, the Supabase Email provider must be disabled (Authentication > Providers > Email). Any Google account is accepted (no domain restriction), mitigated by IP rate limiting, `account_status = 'suspended'` enforcement in RLS, and admin moderation.
 
 ## 6. Gemini Module Design
 
@@ -173,7 +173,7 @@ Postgres-backed via `rate_limits` and atomic `consume_rate_limit(p_key text, p_l
 
 | Action | Key Scope | Limit / Window | On Exceeded / RPC Error |
 |---|---|---|---|
-| Signup / Login | `ip:<addr>` | 10 / 15 min | HTTP 429 + retry message / Fail-closed (503) |
+| Google OAuth Sign-In | `ip:<addr>` | 10 / 15 min | HTTP 429 + retry message / Fail-closed (503) |
 | Create Report | `user:<id>` & `ip:<addr>` | 5 / 1 hr | Typed error / Fail-closed |
 | Upload Photo | `user:<id>` & `ip:<addr>` | 10 / 1 hr | HTTP 429 / Fail-closed |
 | Gemini Describe / Improve / Compare | `user:<id>`, `gemini:min:<model>`, `gemini:day:<model>` | 15/1 hr per user; 14/1 min & 450/day per model | Typed unavailable error / Fail-closed (app stays usable manually) |
@@ -222,7 +222,7 @@ Postgres-backed via `rate_limits` and atomic `consume_rate_limit(p_key text, p_l
 |---|---|---|---|
 | 1 | Architecture doc | `docs/ARCHITECTURE.md` | Schema, RLS matrix, 30-category threat model, 11-step plan committed |
 | 2 | Init + UI foundation + homepage | `package.json`, `next.config.ts`, `src/app/layout.tsx`, `src/app/(public)/page.tsx`, `src/components/ui/*` | Next.js TS strict + Tailwind + CSP headers; accessible responsive homepage; `tsc`/`lint`/`build` pass |
-| 3 | Supabase schema + RLS + auth | `supabase/migrations/*`, `src/lib/supabase/*`, `src/lib/auth/*`, `src/middleware.ts`, `/login`, `/signup` | All 9 tables, triggers, RLS, cookie SSR auth working; protected columns locked |
+| 3 | Supabase schema + RLS + auth | `supabase/migrations/*`, `src/lib/supabase/*`, `src/lib/auth/*`, `src/proxy.ts`, `/login`, `/auth/callback` | All 9 tables, triggers, RLS, Google OAuth cookie SSR auth working; protected columns locked |
 | 4 | Public listings / search / detail | `src/lib/reports/queries.ts`, `src/app/(public)/browse/page.tsx`, `src/app/(public)/reports/[id]/page.tsx` | Search/filter via `tsvector`; zero private fields or sensitive photos leaked to anon |
 | 5 | Reporting + uploads | `src/lib/uploads/*`, `src/lib/reports/actions.ts`, `src/app/(protected)/reports/new/page.tsx`, `/api/uploads` | Magic-byte + JPEG APP1 validation, private/public routing, `id_card`/`wallet_cards` form warning & `>= 6` digit rejection, rate limit active |
 | 6 | Gemini integration | `src/lib/gemini/*`, `/api/gemini/*` | Photo describe & text improve work with Zod validation, 4s timeout, graceful fallback |
@@ -237,7 +237,7 @@ Postgres-backed via `rate_limits` and atomic `consume_rate_limit(p_key text, p_l
 | Feature | Status | Notes |
 |---|---|---|
 | Architecture & Threat Model | Planned | Current step (`docs/ARCHITECTURE.md`) |
-| Auth (Email+Password SSR) & Profiles | Planned | Step 3 |
+| Auth (Google-Only OAuth SSR) & Profiles | Planned | Step 3 / Google-only auth |
 | Public Browse, Search & Report Detail | Planned | Step 4 |
 | Report Creation & Validated Photo Uploads | Planned | Step 5 |
 | Sensitive Category Private Bucket & Signed URLs | Planned | Step 5 |
@@ -251,15 +251,16 @@ Postgres-backed via `rate_limits` and atomic `consume_rate_limit(p_key text, p_l
 
 ## 12. Resolved Decisions & Remaining Risks
 
-1. **Email policy (Resolved):** Accept any valid email with no domain restriction; rely on rate limits and admin moderation.
+1. **Account policy (Resolved):** Google-only authentication with no domain restriction; rely on OAuth IP rate limits, `account_status = 'suspended'` RLS checks, and admin moderation.
 2. **EXIF metadata stripping (Resolved):** Strip JPEG `APP1` markers in pure TypeScript with a crafted unit test (time-boxed; drop and document if complex). PNG/WebP metadata is not stripped and will be documented as a known limitation in `SECURITY.md`.
 3. **Report expiration (Resolved):** 60-day expiry enforced lazily—`public_reports_v` excludes reports older than 60 days, and `expire_stale_reports()` marks them `expired` opportunistically (no cron).
 4. **Rate-limit cleanup (Resolved):** Opportunistic purge of expired rows inside `consume_rate_limit()`.
-5. **Remaining Risk — Client-side abuse without email confirmation:** Mitigated via strict IP/user rate limits, RLS `account_status = 'active'` checks, and admin suspension.
+5. **Google-only auth prerequisite:** To use this auth setup, the Supabase Email provider must be disabled (Authentication > Providers > Email).
 
 ## 13. Amendments
 
-- **Canonical Routes:** `/`, `/browse?type=lost|found&q=&category=&location=&from=&sort=`, `/reports/[id]`, `/reports/new?type=lost|found`, `/login`, `/signup`, `/dashboard`, `/notifications`, `/admin`, `/admin/flags`, `/admin/users`. Nav links `"Lost Items"` -> `/browse?type=lost`, `"Found Items"` -> `/browse?type=found`; homepage search submits `GET /browse`. Legacy paths (`/lost`, `/found`, `/report`, `/register`) are disallowed.
+- **Canonical Routes:** `/`, `/browse?type=lost|found&q=&category=&location=&from=&sort=`, `/reports/[id]`, `/reports/new?type=lost|found`, `/login`, `/privacy`, `/terms`, `/dashboard`, `/notifications`, `/admin`, `/admin/flags`, `/admin/users`. Nav links `"Lost Items"` -> `/browse?type=lost`, `"Found Items"` -> `/browse?type=found`; homepage search submits `GET /browse`. Legacy paths (`/lost`, `/found`, `/report`, `/register`) are disallowed.
+- **Google-Only Authentication:** `/login` renders only Google sign-in via `googleSignInAction` and `/auth/callback`. To use this auth setup, the Supabase Email provider must be disabled (Authentication > Providers > Email).
 - **RLS & `SECURITY DEFINER` Hardening (1–2):** `public.is_admin()` is `SECURITY DEFINER`, `STABLE`, `EXECUTE` granted to `authenticated` only (avoiding `profiles` self-query recursion). Every `SECURITY DEFINER` function sets `SET search_path = ''` with fully qualified table/function names.
 - **Public View & Table Alignment (3–4):** `public.public_reports_v` includes `search_vec` for full-text search; `reports` `anon`/`other` `SELECT` policy itself enforces `status IN ('active','matched','claim_pending','resolved') AND created_at >= now() - interval '60 days'`.
 - **Insert Guards & DB Rate-Limit Triggers (5–6):** `INSERT WITH CHECK` enforces `reports.status = 'active'` and photo path prefix `auth.uid()::text || '/%'`; `claims.status = 'pending'`, `handover_note_snapshot IS NULL`, `reviewed_at IS NULL`; `flags.status = 'open'`, `resolved_by IS NULL`. `BEFORE INSERT` triggers cap hourly inserts per user (`reports`: 10, `claims`: 10, `flags`: 15) alongside app-level limits.

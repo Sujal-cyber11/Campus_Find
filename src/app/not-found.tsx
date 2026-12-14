@@ -13,7 +13,7 @@ export default function NotFound() {
           </div>
           <h1 className="text-2xl font-bold text-ink sm:text-3xl">Page not found</h1>
           <p className="mt-3 text-sm leading-relaxed text-muted sm:text-base">
-            This page does not exist yet or the link has moved. Routes such as{" "}
+            This page does not exist or the link has moved. You can visit{" "}
             <code className="rounded bg-subtle px-1.5 py-0.5 text-xs font-semibold text-ink">
               /browse
             </code>
@@ -21,15 +21,11 @@ export default function NotFound() {
             <code className="rounded bg-subtle px-1.5 py-0.5 text-xs font-semibold text-ink">
               /reports/new
             </code>
-            ,{" "}
+            , or{" "}
             <code className="rounded bg-subtle px-1.5 py-0.5 text-xs font-semibold text-ink">
               /login
             </code>
-            , and{" "}
-            <code className="rounded bg-subtle px-1.5 py-0.5 text-xs font-semibold text-ink">
-              /signup
-            </code>{" "}
-            are being built in upcoming steps.
+            .
           </p>
           <div className="mt-6 flex justify-center">
             <Button href="/" variant="primary">

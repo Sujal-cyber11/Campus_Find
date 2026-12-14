@@ -114,24 +114,15 @@ export function MobileNav({ items, user }: MobileNavProps) {
               </div>
             </div>
           ) : (
-            <div className="mt-3 grid grid-cols-2 gap-2 border-t border-border-subtle pt-3">
+            <div className="mt-3 border-t border-border-subtle pt-3">
               <Button
                 href="/login"
-                variant="secondary"
-                size="sm"
-                className="w-full"
-                onClick={() => setOpenPath(null)}
-              >
-                Login
-              </Button>
-              <Button
-                href="/signup"
                 variant="primary"
                 size="sm"
                 className="w-full"
                 onClick={() => setOpenPath(null)}
               >
-                Sign up
+                Sign in
               </Button>
             </div>
           )}

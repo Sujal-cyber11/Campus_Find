@@ -13,8 +13,7 @@ const FOOTER_LINKS = [
   { label: "Report an Item", href: "/reports/new" },
   { label: "Privacy", href: "/privacy" },
   { label: "Terms", href: "/terms" },
-  { label: "Login", href: "/login" },
-  { label: "Sign up", href: "/signup" },
+  { label: "Sign in", href: "/login" },
 ] as const;
 
 export function SiteFooter() {

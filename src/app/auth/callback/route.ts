@@ -4,9 +4,9 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 const NO_STORE_HEADERS = { "Cache-Control": "no-store" } as const;
 
-// Account-linking safety: Keep Supabase Auth "Confirm email" enabled before
-// turning on the Google provider so unverified email accounts cannot auto-link
-// with a verified Google login. Never link or merge identities manually.
+// Account-linking safety: CampusFind is Google-only; keep the Supabase Email
+// provider disabled (Authentication > Providers > Email) and never link or
+// merge identities manually.
 
 /**
  * Handle Supabase PKCE OAuth callback: validate `next`, exchange the one-time

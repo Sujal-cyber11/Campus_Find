@@ -33,7 +33,7 @@ export function GoogleAuthButton({ nextPath }: GoogleAuthButtonProps) {
           variant="secondary"
           size="md"
           loading={isPending}
-          className="w-full"
+          className="w-full focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2"
         >
           {!isPending && <GoogleIcon className="h-5 w-5 shrink-0" />}
           <span>{isPending ? "Connecting to Google..." : "Continue with Google"}</span>

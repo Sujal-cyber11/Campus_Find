@@ -7,8 +7,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { getSafeRedirectPath } from "@/lib/auth/redirect";
 
 export const metadata: Metadata = {
-  title: "Login",
-  description: "Sign in to your CampusFind account to post reports, submit claims, and view matches.",
+  title: "Sign in",
+  description: "Sign in to CampusFind with Google to post reports, submit claims, and view matches.",
 };
 
 interface LoginPageProps {
