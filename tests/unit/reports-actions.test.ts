@@ -11,6 +11,7 @@ const {
   uploadReportPhotoMock,
   deleteUploadedMock,
   runMatchingForReportMock,
+  sanitizeUploadedImageMock,
 } = vi.hoisted(() => ({
   headersMock: vi.fn(async () => new Headers({ "x-forwarded-for": "203.0.113.10" })),
   redirectMock: vi.fn((path: string) => {
@@ -22,6 +23,7 @@ const {
   uploadReportPhotoMock: vi.fn(),
   deleteUploadedMock: vi.fn(),
   runMatchingForReportMock: vi.fn(),
+  sanitizeUploadedImageMock: vi.fn(async (buffer: Uint8Array) => buffer),
 }));
 
 vi.mock("next/headers", () => ({
@@ -57,12 +59,17 @@ vi.mock("@/lib/uploads/storage", () => ({
   deleteUploaded: deleteUploadedMock,
 }));
 
+vi.mock("@/lib/uploads/sanitize", () => ({
+  sanitizeUploadedImage: sanitizeUploadedImageMock,
+}));
+
 vi.mock("@/lib/matching/engine", () => ({
   MATCHING_TOTAL_BUDGET_MS: 7000,
   runMatchingForReport: runMatchingForReportMock,
 }));
 
 import { createReportAction } from "@/lib/reports/actions";
+import { UploadValidationError } from "@/lib/uploads/validate";
 
 const ACTIVE_USER = {
   id: "11111111-1111-4111-8111-111111111111",
@@ -107,6 +114,8 @@ describe("createReportAction", () => {
     uploadReportPhotoMock.mockReset();
     deleteUploadedMock.mockReset();
     runMatchingForReportMock.mockReset();
+    sanitizeUploadedImageMock.mockReset();
+    sanitizeUploadedImageMock.mockImplementation(async (buffer: Uint8Array) => buffer);
     vi.spyOn(console, "error").mockImplementation(() => undefined);
   });
 
@@ -152,6 +161,22 @@ describe("createReportAction", () => {
     expect(res.fieldErrors?.title).toBeTruthy();
     expect(res.fieldErrors?.description).toBeTruthy();
     expect(res.fieldErrors?.location_detail).toBeTruthy();
+    expect(uploadReportPhotoMock).not.toHaveBeenCalled();
+    expect(createSupabaseServerClientMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects upload and skips storage when sharp sanitization fails", async () => {
+    requireActiveUserMock.mockResolvedValue(ACTIVE_USER);
+    consumeRateLimitMock.mockResolvedValue({ allowed: true, remaining: 4, resetAt: "" });
+    sanitizeUploadedImageMock.mockRejectedValueOnce(
+      new UploadValidationError(
+        "Could not process this image. Please upload another valid JPEG, PNG, or WebP file.",
+      ),
+    );
+
+    const res = await createReportAction({}, buildFoundFormData());
+    expect(res.error).toContain("fix the highlighted fields");
+    expect(res.fieldErrors?.photo?.[0]).toContain("Could not process this image");
     expect(uploadReportPhotoMock).not.toHaveBeenCalled();
     expect(createSupabaseServerClientMock).not.toHaveBeenCalled();
   });

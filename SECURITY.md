@@ -15,11 +15,11 @@ CampusFind is designed with defense-in-depth across Next.js server boundaries, P
   - Public browse/search queries read only from `public_reports_v` (`security_invoker = true`), which excludes private details, private photo paths, expired/rejected reports, and reports older than 60 days.
   - Direct client/action updates to `reports.status` and `claims.status` are blocked by SQL triggers; state changes execute exclusively through `SECURITY DEFINER` RPCs (`SET search_path = ''`, fully qualified identifiers).
 - **Private Data & Uploads (`src/lib/uploads/`, `src/lib/reports/`):**
-  - Photos (`<= 4 MB`) are checked server-side for declared MIME (`image/jpeg`, `image/png`, `image/webp`) matching leading magic bytes; client filenames are discarded in favor of `<user_id>/<report_id>/<uuid>.<ext>`.
+  - Photos (`<= 4 MB`) are checked server-side for declared MIME (`image/jpeg`, `image/png`, `image/webp`) matching leading magic bytes, then re-encoded with `sharp` (`limitInputPixels: 40_000_000`, `.rotate()` without `.withMetadata()`) to apply EXIF orientation and strip all embedded metadata before storage; client filenames are discarded in favor of `<user_id>/<report_id>/<uuid>.<ext>`.
   - `id_card` and `wallet_cards` photos are stored in the private `report-photos-private` bucket and served only after server-side owner/admin verification via 60-second signed URLs.
   - Form and server validation reject runs of 6+ consecutive digits in `id_card` and `wallet_cards` titles/descriptions.
 - **Rate Limiting & Origin Protection (`src/lib/rate-limit/`, `src/lib/security/origin.ts`):**
-  - Mutations, auth actions, uploads, and Gemini routes enforce fail-closed Postgres rate limits (`consume_rate_limit`), backstopped by `BEFORE INSERT` triggers (`10` reports/hr, `10` claims/hr, `15` flags/hr).
+  - Mutations, auth actions, uploads, notification read actions (`120/5m` single, `20/5m` read-all), and Gemini routes enforce fail-closed Postgres rate limits (`consume_rate_limit`), backstopped by `BEFORE INSERT` triggers (`10` reports/hr, `10` claims/hr, `15` flags/hr).
   - State-changing API routes (`/api/gemini/*`) verify the `Origin` header against the request host / `NEXT_PUBLIC_SITE_URL` host (`403` with `Cache-Control: no-store`).
   - `/api/health` (`GET` only) is public, read-only, rate-insensitive, queries `public_reports_v` (`limit 1`) with the publishable key and `Cache-Control: no-store`, and leaks no error details or internal data.
 - **Gemini AI Isolation (`src/lib/gemini/`):**
@@ -29,7 +29,6 @@ CampusFind is designed with defense-in-depth across Next.js server boundaries, P
 
 ## Known Limitations (Honest Scope Disclosures)
 
-1. **Image EXIF / metadata is not stripped:** Uploaded JPEG, PNG, and WebP photos are validated by size, MIME, and magic bytes, but EXIF metadata stripping is not implemented.
-2. **Content-Security-Policy (CSP) header is not yet configured:** [next.config.ts](next.config.ts) sets `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `X-Frame-Options: DENY`, `Permissions-Policy`, and `poweredByHeader: false`, but does not yet set a `Content-Security-Policy` header.
-3. **Supabase Auth direct endpoints:** App-level `consume_rate_limit` protects Next.js Server Actions, while direct calls to hosted Supabase Auth endpoints are governed by Supabase's own built-in rate limits (and Postgres `BEFORE INSERT` triggers protect table mutations).
-4. **Automated tests use mocks:** Vitest unit test suites mock Supabase and `@google/genai`. Live Supabase RLS isolation (`supabase/tests/rls_isolation.sql`), hosted uploads, signed URLs, and live Gemini calls require verification against hosted instances.
+1. **Content-Security-Policy (CSP) is currently Report-Only without nonces:** [next.config.ts](next.config.ts) sets `Content-Security-Policy-Report-Only` (via `buildReportOnlyCsp` in `src/lib/security/csp.ts`) alongside `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `X-Frame-Options: DENY`, `Permissions-Policy`, and `poweredByHeader: false`. `script-src` includes `'unsafe-inline'` (plus `'unsafe-eval'` in development) as a deliberate compromise because per-request nonces force dynamic rendering and break Next.js `cacheComponents` prerendering. Enforcing `Content-Security-Policy` is deferred until report-only verification in browser consoles.
+2. **Supabase Auth direct endpoints:** App-level `consume_rate_limit` protects Next.js Server Actions, while direct calls to hosted Supabase Auth endpoints are governed by Supabase's own built-in rate limits (and Postgres `BEFORE INSERT` triggers protect table mutations).
+3. **Automated tests use mocks:** Vitest unit test suites mock Supabase and `@google/genai`. Live Supabase RLS isolation (`supabase/tests/rls_isolation.sql`), hosted uploads, signed URLs, sharp execution on Vercel, and live Gemini calls require verification against hosted instances.

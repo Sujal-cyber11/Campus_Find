@@ -15,6 +15,7 @@ import { consumeRateLimit, extractClientIp } from "@/lib/rate-limit/limiter";
 import { isSensitiveCategory } from "@/lib/reports/constants";
 import { createReportSchema } from "@/lib/reports/validation";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { sanitizeUploadedImage } from "@/lib/uploads/sanitize";
 import {
   buildReportPhotoPath,
   deleteUploaded,
@@ -123,7 +124,15 @@ export async function createReportAction(
   let validatedUpload: ValidatedUpload | null = null;
   if (photoSelected && rawPhoto instanceof File) {
     try {
-      validatedUpload = await validateImageUpload(rawPhoto);
+      const initialUpload = await validateImageUpload(rawPhoto);
+      const sanitizedBuffer = await sanitizeUploadedImage(
+        initialUpload.buffer,
+        initialUpload.mime,
+      );
+      validatedUpload = {
+        ...initialUpload,
+        buffer: sanitizedBuffer,
+      };
     } catch (err) {
       const message =
         err instanceof UploadValidationError

@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import { buildReportOnlyCsp } from "./src/lib/security/csp";
 
 function getSupabaseRemotePatterns(): NonNullable<NextConfig["images"]>["remotePatterns"] {
   const rawUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -65,6 +66,13 @@ const nextConfig: NextConfig = {
           {
             key: "Permissions-Policy",
             value: "camera=(), microphone=(), geolocation=()",
+          },
+          {
+            key: "Content-Security-Policy-Report-Only",
+            value: buildReportOnlyCsp({
+              supabaseUrl: process.env.NEXT_PUBLIC_SUPABASE_URL,
+              isDevelopment: process.env.NODE_ENV === "development",
+            }),
           },
         ],
       },

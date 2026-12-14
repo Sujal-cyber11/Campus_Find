@@ -128,7 +128,7 @@ All tables have `ALTER TABLE ... ENABLE ROW LEVEL SECURITY;` (deny by default). 
 | `report-photos-public` | Yes | `electronics`, `keys`, `books_notes`, `accessories`, `clothing`, `other` | `<user_id>/<report_id>/<uuid>.<ext>` | 4 MB; `.jpg`, `.jpeg`, `.png`, `.webp` |
 | `report-photos-private` | No | `id_card`, `wallet_cards` | `<user_id>/<report_id>/<uuid>.<ext>` | 4 MB; `.jpg`, `.jpeg`, `.png`, `.webp` |
 
-- **Server-side upload validation (`src/lib/uploads/`):** Authenticated request (Origin-verified, rate-limited) submits `FormData` to `/api/uploads`. Server checks: auth session -> active account -> category -> file size `<= 4 MB` -> extension & MIME allowlist -> magic bytes (`FF D8 FF` JPEG, `89 50 4E 47 0D 0A 1A 0A` PNG, `RIFF....WEBP` WebP) -> **EXIF stripping:** strip JPEG `APP1` (`FF E1`) segments in pure TypeScript (tested with a crafted sample); PNG/WebP metadata is not stripped (time-boxed; limitation documented in `SECURITY.md`, and if JPEG stripping grows complex, drop and document) -> generates `crypto.randomUUID()` filename -> uploads to target bucket via server client. Client filenames are discarded.
+- **Server-side upload validation (`src/lib/uploads/`):** Authenticated request submits `FormData` to `createReportAction`. Server checks: auth session -> active account -> category -> file size `<= 4 MB` -> extension & MIME allowlist -> magic bytes (`FF D8 FF` JPEG, `89 50 4E 47 0D 0A 1A 0A` PNG, `RIFF....WEBP` WebP) -> **EXIF/metadata stripping:** re-encode JPEG/PNG/WebP via `sharp` (`limitInputPixels: 40_000_000`, `failOn: "error"`, `.rotate()` without `.withMetadata()`, verified output `<= 4 MB`) -> generates `crypto.randomUUID()` filename -> uploads to target bucket via server client. Client filenames are discarded.
 - **Signed URLs:** For `report-photos-private`, a server-only helper checks `auth.uid() === report.user_id || isAdmin`, then issues `createSignedUrl(path, 60)` (60-second TTL, `Cache-Control: no-store`). Public UI renders a generic category placeholder when `has_private_photo = true`.
 
 ## 5. Auth & Session Architecture
@@ -206,7 +206,7 @@ Postgres-backed via `rate_limits` and atomic `consume_rate_limit(p_key text, p_l
 | 19 | Database RLS & Views | Applicable | Deny-by-default RLS on all 9 tables; `security_invoker = true` views; `supabase/migrations/` |
 | 20 | Storage Bucket & Signed URLs | Applicable | Private bucket for sensitive categories, 60s server-gated signed URLs; `src/lib/uploads/storage.ts` |
 | 21 | CORS Configuration | Applicable | Same-origin App Router; no wildcard CORS headers; `next.config.ts` |
-| 22 | Security Headers & CSP | Applicable | Restrictive CSP, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`; `next.config.ts` |
+| 22 | Security Headers & CSP | Applicable | `Content-Security-Policy-Report-Only` (static header preserving `cacheComponents`), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`; `next.config.ts` |
 | 23 | Rate Limiting & Anti-Abuse | Applicable | Atomic Postgres `consume_rate_limit` RPC on all mutations; `src/lib/rate-limit/` |
 | 24 | Error Handling & Info Disclosure | Applicable | Generic user-facing error strings; no stack/SQL leaks; `src/lib/*/actions.ts` |
 | 25 | Audit Logging | Applicable | Immutable `audit_log` for admin actions, role/status shifts, flags; `src/lib/admin/audit.ts` |
@@ -224,7 +224,7 @@ Postgres-backed via `rate_limits` and atomic `consume_rate_limit(p_key text, p_l
 | 2 | Init + UI foundation + homepage | `package.json`, `next.config.ts`, `src/app/layout.tsx`, `src/app/(public)/page.tsx`, `src/components/ui/*` | Next.js TS strict + Tailwind + CSP headers; accessible responsive homepage; `tsc`/`lint`/`build` pass |
 | 3 | Supabase schema + RLS + auth | `supabase/migrations/*`, `src/lib/supabase/*`, `src/lib/auth/*`, `src/proxy.ts`, `/login`, `/auth/callback` | All 9 tables, triggers, RLS, Google OAuth cookie SSR auth working; protected columns locked |
 | 4 | Public listings / search / detail | `src/lib/reports/queries.ts`, `src/app/(public)/browse/page.tsx`, `src/app/(public)/reports/[id]/page.tsx` | Search/filter via `tsvector`; zero private fields or sensitive photos leaked to anon |
-| 5 | Reporting + uploads | `src/lib/uploads/*`, `src/lib/reports/actions.ts`, `src/app/(protected)/reports/new/page.tsx`, `/api/uploads` | Magic-byte + JPEG APP1 validation, private/public routing, `id_card`/`wallet_cards` form warning & `>= 6` digit rejection, rate limit active |
+| 5 | Reporting + uploads | `src/lib/uploads/*`, `src/lib/reports/actions.ts`, `src/app/(protected)/reports/new/page.tsx` | Magic-byte + `sharp` EXIF stripping validation, private/public routing, `id_card`/`wallet_cards` form warning & `>= 6` digit rejection, rate limit active |
 | 6 | Gemini integration | `src/lib/gemini/*`, `/api/gemini/*` | Photo describe & text improve work with Zod validation, 4s timeout, graceful fallback |
 | 7 | Matching engine | `src/lib/matching/*`, `src/lib/notifications/*` | Deterministic + top-5 Gemini matching runs on report create; deduped; notifies owners |
 | 8 | Claims + handover | `src/lib/claims/*`, `src/components/claims/*` | Claimant submits private evidence; owner accepts/rejects; handover revealed only on accept |
@@ -252,7 +252,7 @@ Postgres-backed via `rate_limits` and atomic `consume_rate_limit(p_key text, p_l
 ## 12. Resolved Decisions & Remaining Risks
 
 1. **Account policy (Resolved):** Google-only authentication with no domain restriction; rely on OAuth IP rate limits, `account_status = 'suspended'` RLS checks, and admin moderation.
-2. **EXIF metadata stripping (Resolved):** Strip JPEG `APP1` markers in pure TypeScript with a crafted unit test (time-boxed; drop and document if complex). PNG/WebP metadata is not stripped and will be documented as a known limitation in `SECURITY.md`.
+2. **EXIF metadata stripping (Resolved):** `src/lib/uploads/sanitize.ts` re-encodes all JPEG/PNG/WebP uploads through `sharp` (`limitInputPixels: 40_000_000`, `failOn: "error"`, `.rotate()` without `.withMetadata()`) to apply EXIF orientation and remove metadata before storage.
 3. **Report expiration (Resolved):** 60-day expiry enforced lazily—`public_reports_v` excludes reports older than 60 days, and `expire_stale_reports()` marks them `expired` opportunistically (no cron).
 4. **Rate-limit cleanup (Resolved):** Opportunistic purge of expired rows inside `consume_rate_limit()`.
 5. **Google-only auth prerequisite:** To use this auth setup, the Supabase Email provider must be disabled (Authentication > Providers > Email).

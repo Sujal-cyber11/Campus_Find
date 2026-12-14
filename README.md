@@ -17,7 +17,7 @@ CampusFind gives students a single searchable directory for lost and found repor
 ## Features
 
 - **Public Browse & Search:** Visitors browse and filter active lost/found listings by text query, category, campus zone, and incident date without logging in (`/browse`, `/reports/[id]`).
-- **Privacy-First Reporting & Uploads:** Authenticated students post lost or found reports (`/reports/new`). Photos are validated server-side (`<= 4 MB`, MIME + magic-byte checks, server-generated UUID filenames). `id_card` and `wallet_cards` photos go to a private storage bucket accessible only via short-lived owner/admin signed URLs.
+- **Privacy-First Reporting & Uploads:** Authenticated students post lost or found reports (`/reports/new`). Photos are validated server-side (`<= 4 MB`, MIME + magic-byte checks, `sharp` re-encoding to apply EXIF orientation and strip metadata, server-generated UUID filenames). `id_card` and `wallet_cards` photos go to a private storage bucket accessible only via short-lived owner/admin signed URLs.
 - **Optional Gemini AI Assistance:**
   - *Suggest from photo* (`/api/gemini/describe`, 8s timeout) and *Improve my description* (`/api/gemini/improve`, 6s timeout) require manual review and clicking **Apply** before filling form fields.
   - ID card and wallet photos are blocked from being sent to Gemini.
@@ -129,5 +129,5 @@ To use this auth setup, the Supabase Email provider must be disabled (Authentica
 
 ## Known Limitations (Honest Scope Notes)
 
-- **Image EXIF metadata is not stripped:** Uploaded JPEG, PNG, and WebP photos are validated by size, declared MIME, and magic bytes, but EXIF/metadata stripping is not implemented.
+- **CSP is currently Report-Only (`Content-Security-Policy-Report-Only`):** Set statically in `next.config.ts` with `'unsafe-inline'` in `script-src` to preserve `cacheComponents` prerendering; console violation checks come before enforcement.
 - **Live paths tested manually only:** Automated Vitest tests (`tests/unit/*`) mock Supabase and Gemini clients. End-to-end flows against hosted Supabase, Postgres RLS/RPCs, Vercel runtime, and live Gemini API responses are verified manually rather than in automated CI integration tests.

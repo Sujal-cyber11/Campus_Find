@@ -5,15 +5,21 @@ vi.mock("server-only", () => ({}));
 const {
   requireActiveUserMock,
   createSupabaseServerClientMock,
+  consumeRateLimitMock,
   revalidatePathMock,
 } = vi.hoisted(() => ({
   requireActiveUserMock: vi.fn(),
   createSupabaseServerClientMock: vi.fn(),
+  consumeRateLimitMock: vi.fn(),
   revalidatePathMock: vi.fn(),
 }));
 
 vi.mock("@/lib/auth/session", () => ({
   requireActiveUser: requireActiveUserMock,
+}));
+
+vi.mock("@/lib/rate-limit/limiter", () => ({
+  consumeRateLimit: consumeRateLimitMock,
 }));
 
 vi.mock("@/lib/supabase/server", () => ({
@@ -43,6 +49,8 @@ describe("notifications actions", () => {
   beforeEach(() => {
     requireActiveUserMock.mockReset();
     createSupabaseServerClientMock.mockReset();
+    consumeRateLimitMock.mockReset();
+    consumeRateLimitMock.mockResolvedValue({ allowed: true, remaining: 10, resetAt: "" });
     revalidatePathMock.mockReset();
   });
 
@@ -126,5 +134,37 @@ describe("notifications actions", () => {
     ]);
     expect(revalidatePathMock).toHaveBeenCalledWith("/notifications");
     expect(revalidatePathMock).toHaveBeenCalledWith("/", "layout");
+    expect(consumeRateLimitMock).toHaveBeenCalledWith(
+      `notifications:read:user:${ACTIVE_USER.id}`,
+      120,
+      300,
+    );
+    expect(consumeRateLimitMock).toHaveBeenCalledWith(
+      `notifications:read_all:user:${ACTIVE_USER.id}`,
+      20,
+      300,
+    );
+  });
+
+  it("blocks throttled requests and fails closed when rate limiter errors", async () => {
+    requireActiveUserMock.mockResolvedValue(ACTIVE_USER);
+    consumeRateLimitMock.mockResolvedValue({
+      allowed: false,
+      remaining: 0,
+      resetAt: "",
+    });
+
+    const fd = new FormData();
+    fd.set("notificationId", NOTIF_ID);
+
+    await expect(markNotificationReadAction(fd)).resolves.toBeUndefined();
+    await expect(markAllNotificationsReadAction()).resolves.toBeUndefined();
+    expect(createSupabaseServerClientMock).not.toHaveBeenCalled();
+
+    consumeRateLimitMock.mockRejectedValue(new Error("RPC unavailable"));
+
+    await expect(markNotificationReadAction(fd)).resolves.toBeUndefined();
+    await expect(markAllNotificationsReadAction()).resolves.toBeUndefined();
+    expect(createSupabaseServerClientMock).not.toHaveBeenCalled();
   });
 });
