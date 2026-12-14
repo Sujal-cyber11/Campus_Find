@@ -119,6 +119,14 @@ To use this auth setup, the Supabase Email provider must be disabled (Authentica
 3. Disable the **Email** provider under Supabase Authentication Providers (`Authentication > Providers > Email`).
 4. Confirm `https://<your-domain>/auth/callback` (and `http://localhost:3000/auth/callback` for local dev) is listed in Supabase **Authentication → URL Configuration → Redirect URLs**.
 
+## Keeping the Project Alive
+
+- **Health endpoint (`/api/health`):** Runs an uncached `GET`-only query selecting a single `id` from `public_reports_v` (`limit 1`, 5-second timeout) using the publishable key so Supabase Postgres stays active and uptime can be probed safely (`Cache-Control: no-store`).
+- **Two independent daily schedulers:**
+  1. **Vercel Cron** (`vercel.json`) calls `/api/health` daily at `03:00 UTC` (`0 3 * * *`).
+  2. **GitHub Actions** (`.github/workflows/keepalive.yml`) runs a backup curl check daily at `21:30 UTC` (`30 21 * * *`) or manually via `workflow_dispatch`.
+- **Manual GitHub setup:** Set the repository variable `SITE_URL` in GitHub: **Settings > Secrets and variables > Actions > Variables** (set to your live deployment URL without secrets).
+
 ## Known Limitations (Honest Scope Notes)
 
 - **Image EXIF metadata is not stripped:** Uploaded JPEG, PNG, and WebP photos are validated by size, declared MIME, and magic bytes, but EXIF/metadata stripping is not implemented.

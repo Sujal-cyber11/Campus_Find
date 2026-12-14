@@ -21,6 +21,7 @@ CampusFind is designed with defense-in-depth across Next.js server boundaries, P
 - **Rate Limiting & Origin Protection (`src/lib/rate-limit/`, `src/lib/security/origin.ts`):**
   - Mutations, auth actions, uploads, and Gemini routes enforce fail-closed Postgres rate limits (`consume_rate_limit`), backstopped by `BEFORE INSERT` triggers (`10` reports/hr, `10` claims/hr, `15` flags/hr).
   - State-changing API routes (`/api/gemini/*`) verify the `Origin` header against the request host / `NEXT_PUBLIC_SITE_URL` host (`403` with `Cache-Control: no-store`).
+  - `/api/health` (`GET` only) is public, read-only, rate-insensitive, queries `public_reports_v` (`limit 1`) with the publishable key and `Cache-Control: no-store`, and leaks no error details or internal data.
 - **Gemini AI Isolation (`src/lib/gemini/`):**
   - `GEMINI_API_KEY` and `createSupabaseAdminClient()` are isolated in `import "server-only"` modules.
   - Sensitive-category photos (`id_card`, `wallet_cards`) are blocked from `/api/gemini/describe` before Gemini is invoked, and any sensitive hint detected by AI discards output.

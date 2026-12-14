@@ -1,0 +1,32 @@
+# GitHub disables scheduled workflows after 60 days of no repository activity,
+# so this is a backup to Vercel Cron. A failed run emails the repository owner.
+name: Keep-Alive
+
+on:
+  schedule:
+    - cron: "30 21 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SITE_URL: ${{ vars.SITE_URL }}
+    steps:
+      - name: Check /api/health
+        run: |
+          if [ -z "$SITE_URL" ]; then
+            echo "Error: SITE_URL repository variable is empty." >&2
+            exit 1
+          fi
+          SITE_URL="${SITE_URL%/}"
+          RESPONSE=$(curl --fail --silent --show-error --retry 3 --retry-delay 10 --max-time 30 "$SITE_URL/api/health")
+          echo "$RESPONSE"
+          if ! printf '%s' "$RESPONSE" | grep -q '"ok"'; then
+            echo "Error: /api/health response did not contain \"ok\"." >&2
+            exit 1
+          fi
